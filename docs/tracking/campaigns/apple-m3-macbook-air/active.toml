@@ -1859,3 +1859,52 @@ forbidden_paths = [
 ]
 may_claim = ["M3 exact-profile ask and benchmark wrapper support is enabled only when live receipts prove the stated boundaries."]
 must_not_claim = ["M3 chat, serve, Metal, MPSGraph, Neural Engine, QK256, M4, or broad Apple Silicon support is enabled."]
+
+[[work_item]]
+id = "M3MBA-039"
+status = "ready"
+branch = "codex/apple-m3-macbook-air/M3MBA-039-resident-prefill"
+stackable = false
+review_mode = "codex_premerge"
+merge_policy = "automerge_when_green"
+human_gate = "on_blocker_only"
+blocked_by = ["M3MBA-038"]
+acceptance = "Run and score the strict M3 Air CPU/NEON BitNet corpus in one explicit local command. Compare bounded prompt prefill batches with sequential prefill in the same release executable. Preserve the last prompt token for decode, fresh KV caches, one model and tokenizer load, exact five-case answers and ordered IDs, strict artifact identity and fallback=false. Record per-case prefill, first-token latency and corpus wall time. Reject failed or stale evidence. Keep the existing scorecard receipt-only."
+commands = [
+  "cargo fmt --all -- --check",
+  "cargo test --locked -p bitnet-receipts-core --no-default-features apple_m3",
+  "cargo test --locked -p bitnet-cli --no-default-features --features cpu,full-cli apple_m3",
+  "cargo build --release --locked -p bitnet-cli --no-default-features --features cpu,full-cli",
+  "target/release/bitnet mac m3-resident-run --prefill sequential --output-dir target/m3-resident-sequential",
+  "target/release/bitnet mac m3-resident-run --output-dir target/m3-resident-batched",
+  "target/release/bitnet mac receipts-check target/m3-resident-sequential/answer.json --json",
+  "target/release/bitnet mac receipts-check target/m3-resident-sequential/scorecard.json --json",
+  "target/release/bitnet mac receipts-check target/m3-resident-batched/answer.json --json",
+  "target/release/bitnet mac receipts-check target/m3-resident-batched/scorecard.json --json",
+  "cargo run --locked -p xtask --no-default-features -- campaign check apple-m3-macbook-air",
+  "cargo run --locked -p xtask --no-default-features -- campaign check apple-m4-inference-excellence",
+  "cargo run --locked -p xtask --no-default-features -- campaign doctor",
+  "cargo run --locked -p xtask --no-default-features -- campaign generate --check",
+  "git diff --check",
+]
+allowed_paths = [
+  "crates/bitnet-cli/**",
+  "docs/apple-silicon/**",
+  "docs/reports/**",
+  "docs/tracking/campaigns/apple-m3-macbook-air/**",
+  "docs/tracking/generated/**",
+]
+forbidden_paths = [
+  ".github/workflows/**",
+  "ci/hardware/**",
+  "crates/bitnet-kernels/**",
+  "crates/bitnet-qk256-dispatch/**",
+  "crates/bitnet-quantization/**",
+  "crates/bitnet-server/**",
+  "models/**",
+]
+may_claim = ["Measured work and timings for the exact M3 Air resident corpus with matching outputs."]
+must_not_claim = [
+  "Fewer forward calls alone establish lower latency.",
+  "M3 Air results establish M4, broad Apple Silicon, QK256 acceleration, Metal, MPSGraph, Neural Engine, chat or serve support.",
+]
