@@ -1725,10 +1725,11 @@ must_not_claim = [
 
 [[work_item]]
 id = "M3MBA-038"
-status = "pr_open"
+status = "merged"
 branch = "codex/apple-m3-macbook-air/M3MBA-038-resident-proof"
 pr = 1956
-head_sha = "24a1cc2511f9cb9d717ade29fa0a1e50eb6f7d10"
+head_sha = "06cf975524b6c3e42f78dab1221a1908e9912cf0"
+merge_sha = "c458ea399420dfb4f1c7b1bbf07f1f8024275f2e"
 stackable = false
 review_mode = "codex_premerge"
 merge_policy = "automerge_when_green"
