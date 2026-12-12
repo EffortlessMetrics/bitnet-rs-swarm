@@ -1862,10 +1862,11 @@ must_not_claim = ["M3 chat, serve, Metal, MPSGraph, Neural Engine, QK256, M4, or
 
 [[work_item]]
 id = "M3MBA-039"
-status = "pr_open"
+status = "merged"
 branch = "codex/apple-m3-macbook-air/M3MBA-039-resident-prefill"
 pr = 1959
-head_sha = "95831d011e52c07790552094e0cec6bfcb418517"
+head_sha = "46298a4e3087aa6a0110ca7965c4d9ec5f4f686d"
+merge_sha = "aa825151971c612f98af6ddabf7206863e09ebae"
 stackable = false
 review_mode = "codex_premerge"
 merge_policy = "automerge_when_green"

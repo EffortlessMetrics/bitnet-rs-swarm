@@ -1,0 +1,23 @@
+timestamp = "2026-12-12T07:52:20Z"
+campaign = "apple-m3-macbook-air"
+item = "M3MBA-039"
+event = "merged"
+actor = "codex"
+branch = "codex/apple-m3-macbook-air/M3MBA-039-resident-prefill"
+pr = 1959
+head_sha = "46298a4e3087aa6a0110ca7965c4d9ec5f4f686d"
+merge_sha = "aa825151971c612f98af6ddabf7206863e09ebae"
+summary = "Ran and scored the M3 Air resident BitNet corpus with batched and sequential prompt prefill."
+artifacts = [
+  "https://github.com/EffortlessMetrics/bitnet-rs-swarm/pull/1959",
+  "docs/reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md",
+]
+notes = [
+  "Both release modes preserved all five answers and 14 generated IDs with one model and tokenizer load, fresh KV caches and fallback=false.",
+  "Batched prefill used five forwards for the same 69 prefix tokens. Sequential prefill used 69. Concurrent load limits timing conclusions to this M3 Air and these runs.",
+  "Release executable SHA-256 93479ae554fcec5fc064d698ec77e1daa9e700322791aad4a9c50148a7200f40. Raw run files remain local.",
+  "Run 1 sequential answer SHA-256 7ebb5723aaee89c3d724df2cc0910aa8b53a1e6fe06a5bc83128c00139e2965b, scorecard SHA-256 9a4500073b4260bfed9e5099b45e04c606a667357482085550b513c70a9feec6.",
+  "Run 2 batched answer SHA-256 06e653d973f1aeb821c5f8dca8e462dada8629b8099c42c67ef8a2bc55a5dc11, scorecard SHA-256 819102664c4b164c1b9e8d637e8dccaf99b2a0ccb51bf7007fa416737f542c90.",
+  "Run 3 batched answer SHA-256 d0954201095938e8131e29ed3b02030d1ff29d3596d4103b0fde394745aa437e, scorecard SHA-256 b9959384bf33983289998ba48e10a4fbc21d7b45a5212abbacea12690daf6a3f.",
+  "Run 4 sequential answer SHA-256 526339a66e9e3d641ebf9f4ee1eb8be3a2dd32d34a677109ee64c32d6b4b9a76, scorecard SHA-256 c168e80feb67ba18af5ff570562329221a2adcbd219a3b033e8adec9bece7f97.",
+]
