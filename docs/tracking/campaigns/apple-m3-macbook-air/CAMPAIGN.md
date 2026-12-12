@@ -97,7 +97,7 @@ artifacts to separate strict proof items.
 | M3MBA-038 | merged | #1747 added the local resident scorecard. #1956 corrected the run command and verified the timing, answers and ordered token IDs. |
 | M3MBA-036 | merged | Repaired the strict M3 BitNet local-answer command and receipt runtime-identity contract. |
 | M3MBA-037 | merged | Repaired exact-profile wrapper handling without weakening the M3 receipt boundary. |
-| M3MBA-039 | ready | Run and validate the resident corpus in one command and compare batched and sequential prompt prefill. |
+| M3MBA-039 | merged | #1959 added `mac m3-resident-run` and verified the sequential and batched prefill paths with the same M3 Air release binary. |
 
 The [resident scorecard](../../../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md)
 checks the exact M3 Air CPU/NEON corpus introduced in #1711. #1747 added the
@@ -105,11 +105,11 @@ local renderer and #1956 repaired the run command and validation. All five
 answers and 14 generated token IDs matched the cold reference with one model
 load, one tokenizer load, a fresh KV cache per case and `fallback=false`.
 
-`M3MBA-039` targets **prompt prefill latency**. Compare per-case
-`timing.prefill_ms`, `timing.first_token_ms` and corpus wall time in the
-same release executable. Use the same five prompts, a fresh KV cache per
-case and the same strict scorecard for both runs. Count forward calls
-separately from elapsed time.
+[M3MBA-039](https://github.com/EffortlessMetrics/bitnet-rs-swarm/pull/1959)
+compared prompt prefill on the same five cases. Batching processed 69
+prefix tokens in five forward calls, down from 69. Both modes reproduced
+the five answers and all 14 generated token IDs. The [timing comparison](../../../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md#measured-prefill-comparison)
+records concurrent host activity and separates operation counts from latency.
 
 `M3MBA-006` and `M3MBA-007` remain blocked because the official 1bitLLM
 repositories do not expose the GGUF artifacts required by their command shapes.
@@ -169,7 +169,7 @@ work separate because those proof families are not interchangeable.
 | 10 | `M3MBA-035` | First measured CPU/NEON optimization | #1711 merged resident model/tokenizer reuse with exact output/token parity and local receipt proof. |
 | 11 | `M3MBA-038` | Resident BitNet scorecard | #1747 and #1956 delivered the local scorecard and identified prompt prefill latency as the next target for this exact M3 corpus. |
 | 12 | `M3MBA-036` | Strict command repair | Restore one M3-specific local-answer command with a CPU-scoped strict receipt contract before retrying M3MBA-032. |
-| 13 | `M3MBA-039` | Resident prompt prefill | One local run command, a sequential control, strict scorecards and per-case timings on the same M3 Air. |
+| 13 | `M3MBA-039` | Resident prompt prefill | #1959 added the one-command run, sequential control and checked per-case timings on the M3 Air. |
 
 This queue is deliberately M3-first. It may improve generalized Apple Silicon
 and ARM code as a consequence, but every successor item must prove its M3 Air
@@ -298,6 +298,7 @@ Local cache state, terminal output, and downloaded model files are not enough.
 | M3MBA-009 | `docs/reports/apple-silicon-macbook-m3-air-slm-synthesis.md` |
 | M3MBA-010 | `docs/reports/apple-silicon-macbook-m3-air-storage-audit.md` |
 | M3MBA-038 | [Resident scorecard commands and measured comparison](../../../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md) |
+| M3MBA-039 | [Batched and sequential prefill measurements](../../../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md#measured-prefill-comparison) |
 
 ## Tactical Order
 

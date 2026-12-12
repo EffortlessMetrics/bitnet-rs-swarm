@@ -131,6 +131,67 @@ The scorecard computes the reduction relative to 82.901 s and divides that
 baseline by the measured resident time to get the speedup. It reports peak
 memory as unavailable because the answer-corpus receipt omits it.
 
+## Measured prefill comparison
+
+[PR #1959](https://github.com/EffortlessMetrics/bitnet-rs-swarm/pull/1959)
+tested the default batched mode against the sequential control with the commands
+above. The historical cold run is a separate comparison.
+
+We ran the same CPU/NEON release binary four times on the M3 MacBook Air
+(`Mac15,13`, 16 GiB, macOS 27.0.1). We reversed the order for the second pair.
+Each process loaded the model and strict tokenizer once, created a fresh KV
+cache per prompt and recorded `fallback=false`. All five answers, prompt IDs and
+14 generated token IDs matched the cold reference in every run.
+
+For the same 69 prefix tokens, batching reduced prefill forward calls from **69
+to 5** and packed-weight extractions across the full corpus from **17,430 to
+3,990**. Both modes processed 17,430 projection rows.
+
+Each column shows the median of two runs per mode. Change is relative to
+sequential prefill. A negative percentage means less time. Process CPU time adds
+user and kernel time. Process wall time includes startup, inference and report
+generation.
+
+| Metric | Sequential | Batched | Change |
+| --- | ---: | ---: | ---: |
+| Prefill total (s) | 251.517 | 247.895 | -1.4% |
+| Mean time to first token (s) | 54.896 | 54.853 | -0.1% |
+| Resident corpus wall (s) | 347.033 | 370.682 | +6.8% |
+| Process CPU time (s) | 142.696 | 133.680 | -6.3% |
+| End-to-end process wall (s) | 347.939 | 371.657 | +6.8% |
+| Model load (s) | 33.178 | 47.437 | +43.0% |
+
+| Run | Mode | Prefill (s) | Mean first token (s) | Corpus wall (s) | Process CPU (s) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | sequential | 235.186 | 51.372 | 324.122 | 135.911 |
+| 2 | batched | 202.294 | 44.677 | 305.271 | 123.439 |
+| 3 | batched | 293.496 | 65.029 | 436.093 | 143.922 |
+| 4 | sequential | 267.848 | 58.419 | 369.943 | 149.482 |
+
+| Case | Sequential prefill (s) | Batched prefill (s) | Sequential first token (s) | Batched first token (s) |
+| --- | ---: | ---: | ---: | ---: |
+| `math_2_plus_2` | 68.018 | 66.814 | 73.052 | 72.006 |
+| `capital_france` | 70.143 | 63.216 | 74.799 | 68.769 |
+| `repeat_colors` | 40.580 | 37.904 | 44.991 | 43.574 |
+| `say_ok` | 29.084 | 32.227 | 33.891 | 37.355 |
+| `yes_no_water` | 43.691 | 47.734 | 47.745 | 52.564 |
+
+Batching used less process CPU time in both pairs. It finished sooner in the
+first pair and later in the second. Model loading alone varied from 28.0 to 58.2
+seconds before prefill started.
+
+Other work kept the machine busy. The one-minute system load at the run
+boundaries ranged from 120.3 to 330.8. The Mac was on AC power. The system
+reported no thermal warnings at those checks. Both batched runs saved the same
+number of forward calls. The timing variation under load prevents a general
+speedup claim.
+
+Tested commit
+[`46298a4e3`](https://github.com/EffortlessMetrics/bitnet-rs-swarm/commit/46298a4e3087aa6a0110ca7965c4d9ec5f4f686d).
+
+Release binary SHA-256
+`93479ae554fcec5fc064d698ec77e1daa9e700322791aad4a9c50148a7200f40`.
+
 ## Friction and next target
 
 Use a release build and cached artifacts for a fresh run. The resident
@@ -140,10 +201,11 @@ older receipts that omit all profile fields, the scorecard marks the profile
 as unrecorded. The suggested run command uses the standard cache paths.
 Setup and build durations remain unmeasured.
 
-The next target is **prompt prefill latency**. Resident prefill took 42.766 s,
-or 81.8% of measured case-generation time, while steady decode barely changed.
-Compare aggregate and per-case `timing.prefill_ms` and `timing.first_token_ms`
-against the resident receipt. Keep the device, model, tokenizer, ordered
+The original resident run identified **prompt prefill latency** as the next
+target. Prefill took 42.766 s, or 81.8% of measured case-generation time,
+while steady decode barely changed.
+Repeat the paired comparison on an idle host using aggregate and per-case
+`timing.prefill_ms` and `timing.first_token_ms`. Keep the device, model, tokenizer, ordered
 prompts, greedy answers, token IDs, load counts and KV isolation fixed.
 
 These measurements apply only to the exact M3 Air CPU/NEON profile.

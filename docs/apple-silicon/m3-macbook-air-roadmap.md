@@ -157,7 +157,7 @@ M3 Air a leading local device without borrowing proof from M4 or other lanes:
 | 10 | `M3MBA-035` | Implement the first measured M3 Air CPU/NEON optimization target with before/after or parity evidence. #1711 merged the BitNet resident corpus path with exact five-case parity and measured local reuse evidence. | Unmeasured optimization, output drift, or broad Apple Silicon performance claims. |
 | 11 | `M3MBA-038` | #1747 added the resident scorecard and #1956 verified its command, timings, answers and ordered token IDs. | A hidden model run, automatic download or claim beyond the exact M3 Air CPU/NEON corpus. |
 | 12 | `M3MBA-036` | Restore the M3 strict local-answer command and reconcile its runtime identity with the M3-only receipt contract before retrying M3MBA-032. | Reusing M4 commands or accepting a mismatched M3 receipt runtime identity. |
-| 13 | `M3MBA-039` | Run and score the resident corpus in one local command. Batch the prompt prefix with a bounded working set. | Any drift in answer text or generated IDs, shared KV state across cases, automatic downloads or a speed claim based only on fewer calls. |
+| 13 | `M3MBA-039` | #1959 added the one-command resident run with a bounded prompt batch and a sequential control. | Any drift in answer text or generated IDs, shared KV state across cases, automatic downloads or a speed claim based only on fewer calls. |
 
 The follow-on implementation items are single-purpose work items. M3 accuracy
 and performance work should prefer dense SLM comparison receipts first because
@@ -217,7 +217,7 @@ other lanes' claim boundaries.
 | 9 | `M3MBA-034` | Exact-profile M3 `mac ask` and `mac benchmark` are enabled or blocked for the proven receipt contexts. | No chat, serve, unsupported artifact, or broad support claim. |
 | 10 | `M3MBA-035` | First measured CPU/NEON optimization landed in #1711 as resident model/tokenizer reuse with local five-case text and token-ID parity evidence. | No unmeasured speedup, output drift, or proof-family inheritance. |
 | 11 | `M3MBA-038` | The [local scorecard](../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md) compares a fresh resident run with the committed cold baseline. | The scorecard requires exact identity, answer and token parity, one model and tokenizer load and a fresh KV cache per case. |
-| 12 | `M3MBA-039` | Compare batched and sequential prefill in the same release build using fresh run directories. | Measure each case and total wall time. Keep the offline renderer independent of inference. |
+| 12 | `M3MBA-039` | [Compared both modes](../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md#measured-prefill-comparison) in the same release build on the M3 Air. | Check every case and total wall time. Keep the offline renderer independent of inference. |
 
 The queue keeps CI compact by default. Synthetic Linux checks prove schema,
 routing, fallback, and claim-boundary behavior. Live M3 model runs and large
@@ -999,12 +999,12 @@ execution queue.
    boundaries. #1711 merged with exact five-case parity, strict tokenizer
    identity, fresh per-case KV caches, and one model/tokenizer load per corpus.
 11. `M3MBA-038` landed in #1747 and #1956. Use `mac m3-resident-scorecard`
-    to inspect the validated M3 Air run. The next target is prompt prefill
-    latency, measured against the resident receipt using per-case prefill
-    and time to first token with identical prompts, answers and token IDs.
-12. For `M3MBA-039`, run the strict local corpus in both modes. Retain
-    sequential prefill as the control and the recovery path. Validate both
-    receipts before comparing timings. Keep live inference out of generic CI.
+    to inspect an existing M3 Air receipt offline.
+12. `M3MBA-039` landed in #1959. Use `mac m3-resident-run` with the cached
+    model and tokenizer to run and score all five cases. Use `--prefill sequential`
+    to compare against the original schedule. Each mode matched the reference
+    answers and token IDs. Repeat timings on an idle host before drawing
+    latency conclusions. Keep live inference out of generic CI.
 13. Keep `M3MBA-006` blocked unless a concrete 0.7B GGUF, reproducible conversion
    path, or explicitly approved third-party artifact path is named.
 14. Keep `M3MBA-007` blocked until an official or explicitly approved 3B TL1/TL2
