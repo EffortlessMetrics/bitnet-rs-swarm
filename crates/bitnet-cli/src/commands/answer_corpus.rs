@@ -237,16 +237,15 @@ impl ResidentPrefill {
 impl AnswerCorpusCommand {
     /// Execute the answer corpus runner.
     pub async fn execute(&self, default_device: &str) -> Result<()> {
-        self.write_receipt(default_device, ResidentPrefill::Sequential)?;
-        println!("answer corpus receipt written to {}", self.json_out.display());
-        Ok(())
+        self.write_receipt(default_device, None)
     }
 
-    /// The Mac operator command writes its own stdout after checking the receipt.
+    /// The Mac run command chooses the prefill mode and reserves stdout for
+    /// the checked scorecard. Standalone answer-corpus keeps its original output.
     pub(crate) fn write_receipt(
         &self,
         default_device: &str,
-        prefill: ResidentPrefill,
+        scorecard_prefill: Option<ResidentPrefill>,
     ) -> Result<()> {
         let corpus = AnswerCorpus::load(&self.corpus)?;
         let device =
@@ -314,9 +313,12 @@ impl AnswerCorpusCommand {
                 &corpus.defaults,
                 &model_identity,
                 corpus.model.tokenizer_authority.as_ref(),
-                prefill,
+                scorecard_prefill.unwrap_or(ResidentPrefill::Sequential),
             )?;
             for (case_index, case) in selected_cases.iter().enumerate() {
+                if scorecard_prefill.is_some() {
+                    eprintln!("[{}/{}] {}", case_index + 1, selected_cases.len(), case.id);
+                }
                 session.record_case_attempt();
                 let row = self.run_resident_case(
                     &mut session,
@@ -605,6 +607,9 @@ impl AnswerCorpusCommand {
             fs::create_dir_all(parent)?;
         }
         fs::write(&self.json_out, serde_json::to_vec_pretty(&receipt)?)?;
+        if scorecard_prefill.is_none() {
+            println!("answer corpus receipt written to {}", self.json_out.display());
+        }
 
         if self.fail_on_quality && (failed > 0 || timed_out > 0) {
             anyhow::bail!(
@@ -1170,7 +1175,15 @@ impl ResidentBitNetAnswerSession {
         {
             anyhow::bail!("resident M3 CPU/NEON cannot use a GPU backend override");
         }
+        // Verify the small tokenizer first. Reject either hash mismatch before
+        // asking the GGUF loader to parse or allocate the resident model.
+        let started_at = Instant::now();
+        let tokenizer_sha256 =
+            verify_resident_tokenizer_identity(expected_tokenizer, tokenizer_path)?;
+        let tokenizer_verify_ms = started_at.elapsed().as_secs_f64() * 1000.0;
         let model_load_start = Instant::now();
+        let model_sha256 = sha256_file(model_path)?;
+        verify_resident_model_identity(expected_model, model_path, &model_sha256)?;
         let loader = ModelLoader::new(bitnet_common::Device::Cpu);
         let loaded_model = loader
             .load_with_config(
@@ -1182,13 +1195,9 @@ impl ResidentBitNetAnswerSession {
             })?;
         let config = loaded_model.config().clone();
         let model: std::sync::Arc<dyn bitnet_models::Model> = std::sync::Arc::from(loaded_model);
-        let model_sha256 = sha256_file(model_path)?;
-        verify_resident_model_identity(expected_model, model_path, &model_sha256)?;
         let model_load_ms = model_load_start.elapsed().as_secs_f64() * 1000.0;
 
         let tokenizer_load_start = Instant::now();
-        let tokenizer_sha256 =
-            verify_resident_tokenizer_identity(expected_tokenizer, tokenizer_path)?;
         let tokenizer =
             bitnet_tokenizers::auto::resolve_tokenizer(model_path, tokenizer_path, true)
                 .with_context(|| {
@@ -1204,7 +1213,8 @@ impl ResidentBitNetAnswerSession {
                 tokenizer.strict
             );
         }
-        let tokenizer_load_ms = tokenizer_load_start.elapsed().as_secs_f64() * 1000.0;
+        let tokenizer_load_ms =
+            tokenizer_verify_ms + tokenizer_load_start.elapsed().as_secs_f64() * 1000.0;
         let template: bitnet_inference::TemplateType =
             defaults.prompt_template.parse().with_context(|| {
                 format!("invalid resident prompt template {}", defaults.prompt_template)
@@ -1221,7 +1231,7 @@ impl ResidentBitNetAnswerSession {
             model_path: model_path.to_path_buf(),
             model_sha256,
             tokenizer_sha256,
-            started_at: model_load_start,
+            started_at,
             case_generation_total_ms: 0.0,
             cases_attempted: 0,
         })
@@ -5426,6 +5436,39 @@ cases:
         });
         assert!(result.is_err());
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn apple_m3_resident_checks_hashes_before_parsing_the_gguf() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let model = dir.path().join("ggml-model-i2_s.gguf");
+        let tokenizer = dir.path().join("tokenizer.json");
+        fs::write(&model, b"invalid GGUF")?;
+        fs::write(&tokenizer, b"{}")?;
+        let corpus = AnswerCorpus::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../ci/quality/bitnet-answer-corpus.yaml"),
+        )?;
+        let expected = AnswerCorpusModelIdentity::from_corpus(&corpus.model);
+        let mut authority =
+            corpus.model.tokenizer_authority.context("missing tokenizer authority")?;
+        let failure = |authority: &CorpusTokenizerAuthority| -> Result<String> {
+            let error = ResidentBitNetAnswerSession::load(
+                &model,
+                Some(&tokenizer),
+                &corpus.defaults,
+                &expected,
+                Some(authority),
+                ResidentPrefill::Batched,
+            )
+            .err()
+            .context("unexpectedly loaded invalid GGUF")?;
+            Ok(error.to_string())
+        };
+        assert!(failure(&authority)?.contains("tokenizer SHA-256 does not match"));
+        authority.sha256 = Some(sha256_file(&tokenizer)?);
+        assert!(failure(&authority)?.contains("model SHA-256 does not match"));
+        Ok(())
     }
 
     #[test]

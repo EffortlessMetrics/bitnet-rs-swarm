@@ -112,7 +112,7 @@ impl Run {
             case_ids: Vec::new(),
         };
         eprintln!("Running five M3 Air CPU/NEON cases in {}", output.display());
-        command.write_receipt(APPLE_M3_AIR_CPU_NEON, self.prefill)?;
+        command.write_receipt(APPLE_M3_AIR_CPU_NEON, Some(self.prefill))?;
         let (scorecard, markdown) = write_m3_resident_scorecard(
             &answer,
             &baseline,
@@ -193,13 +193,16 @@ pub(super) fn observed_prefill(
             .as_array()
             .and_then(|ids| ids.len().checked_sub(1))
             .context("missing M3 prompt IDs")?;
-        let calls = tokens.div_ceil(summary.mode.batch_size());
+        let calls = case["timing"]["prefill_forward_calls"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .context("missing or invalid M3 prefill call count")?;
         ensure!(
             case["resident_session"]["prefill_mode"] == *mode
                 && case["timing"]["prefill_tokens"] == tokens
                 && case["prompt_prefill"]["tokens"] == tokens
                 && case["prompt_prefill"]["exercised"] == (tokens > 0)
-                && case["timing"]["prefill_forward_calls"] == calls,
+                && calls == tokens.div_ceil(summary.mode.batch_size()),
             "inconsistent M3 prefill for {}",
             case["id"]
         );

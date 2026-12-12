@@ -19348,6 +19348,9 @@ The resident run used **{wall_change}** ({:.3}x).
     writeln!(
         report,
         "
+The `yes_no_water` gate accepts either a yes or a no prefix. These checks measure
+reproducibility and format. They do not establish factual accuracy.
+
 **Next target** is prompt prefill latency. Compare per-case `timing.prefill_ms` and
 `timing.first_token_ms` against this resident run.
 
