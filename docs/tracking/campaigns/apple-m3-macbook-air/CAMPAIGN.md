@@ -97,6 +97,7 @@ artifacts to separate strict proof items.
 | M3MBA-038 | merged | #1747 added the local resident scorecard. #1956 corrected the run command and verified the timing, answers and ordered token IDs. |
 | M3MBA-036 | merged | Repaired the strict M3 BitNet local-answer command and receipt runtime-identity contract. |
 | M3MBA-037 | merged | Repaired exact-profile wrapper handling without weakening the M3 receipt boundary. |
+| M3MBA-039 | ready | Run and validate the resident corpus in one command and compare batched and sequential prompt prefill. |
 
 The [resident scorecard](../../../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md)
 checks the exact M3 Air CPU/NEON corpus introduced in #1711. #1747 added the
@@ -104,9 +105,11 @@ local renderer and #1956 repaired the run command and validation. All five
 answers and 14 generated token IDs matched the cold reference with one model
 load, one tokenizer load, a fresh KV cache per case and `fallback=false`.
 
-The next measured target is **prompt prefill latency**. Compare per-case
-`timing.prefill_ms` and `timing.first_token_ms` against the same resident
-corpus. A new performance claim requires a separate measurement.
+`M3MBA-039` targets **prompt prefill latency**. Compare per-case
+`timing.prefill_ms`, `timing.first_token_ms` and corpus wall time in the
+same release executable. Use the same five prompts, a fresh KV cache per
+case and the same strict scorecard for both runs. Count forward calls
+separately from elapsed time.
 
 `M3MBA-006` and `M3MBA-007` remain blocked because the official 1bitLLM
 repositories do not expose the GGUF artifacts required by their command shapes.
@@ -124,7 +127,7 @@ M3 Air host/profile contract instead of broad Apple Silicon claims.
 | Cross-lane synthesis | M3MBA-009 | Compare M3 dense SLM behavior against M4 and SLM CPU evidence without broad claims. | Synthesis report naming comparable receipts and non-comparable gaps. |
 | Strict-proof handoff | M3MBA-008 | Convert accepted artifact evidence into separate M4 proof work. | Handoff report only; no manufactured M4 receipt. |
 | Post-handoff execution | M3MBA-019, M3MBA-020, M3MBA-021, M3MBA-022, M3MBA-023, M3MBA-024, M3MBA-025 | Keep the M3 Air lane moving after the Microsoft 2B handoff with explicit device-model, accuracy, performance, artifact-unblock, and M4 handoff alignment tracks. | Updated roadmap, concrete follow-on item boundaries, and later receipt-backed implementation PRs; no manufactured runtime claim. |
-| M3 excellence execution | M3MBA-026 through M3MBA-038 | Turn the M3 Air into a leading local device through SRP device modeling, compact synthetic CI, dense SLM accuracy/performance receipts, strict BitNet CPU/NEON receipts, exact-profile surfaces, measured resident reuse, and a truthful scorecard. | Successor queue, M3-specific implementation PRs, committed receipts or explicit blockers, user-facing exact-profile evidence, and later optimization targets tied to exact proof families. |
+| M3 excellence execution | M3MBA-026 through M3MBA-039 | Measure M3 Air behavior through device profiling, synthetic checks, dense SLM tests, strict BitNet CPU/NEON runs, resident reuse and prompt prefill comparisons. | M3-specific implementation PRs, receipts or explicit blockers, a local scorecard and measured optimization targets for each proof family. |
 
 ## Post-Handoff Execution Queue
 
@@ -166,6 +169,7 @@ work separate because those proof families are not interchangeable.
 | 10 | `M3MBA-035` | First measured CPU/NEON optimization | #1711 merged resident model/tokenizer reuse with exact output/token parity and local receipt proof. |
 | 11 | `M3MBA-038` | Resident BitNet scorecard | #1747 and #1956 delivered the local scorecard and identified prompt prefill latency as the next target for this exact M3 corpus. |
 | 12 | `M3MBA-036` | Strict command repair | Restore one M3-specific local-answer command with a CPU-scoped strict receipt contract before retrying M3MBA-032. |
+| 13 | `M3MBA-039` | Resident prompt prefill | One local run command, a sequential control, strict scorecards and per-case timings on the same M3 Air. |
 
 This queue is deliberately M3-first. It may improve generalized Apple Silicon
 and ARM code as a consequence, but every successor item must prove its M3 Air
