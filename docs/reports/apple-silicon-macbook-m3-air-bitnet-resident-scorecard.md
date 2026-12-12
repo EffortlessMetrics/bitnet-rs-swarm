@@ -29,6 +29,8 @@ The command reads local files only. It checks the M3 Air host, the
 before inference. The cache paths appear in the manual command below.
 Override either path with `--model PATH` or `--tokenizer PATH` if needed.
 Use the original GGUF filename and matching SHA-256 values.
+The two committed text references accept Git checkouts with LF or CRLF
+line endings. Model, tokenizer and local answer digests use the exact file bytes.
 
 **What a pass means** The five answers meet their individual rules and
 match the frozen reference exactly. For example, `yes_no_water` accepts
@@ -57,6 +59,10 @@ It does not measure the difference between the two prefill modes.
 
 From the repository root, substitute the run directory printed above.
 The renderer reads receipts only and works without the model or tokenizer.
+Resident answers and scorecards with schema `1.1.0` require the prefill
+mode and forward counts. Earlier `1.0.0` receipts remain readable and
+display the mode as unrecorded. The checker rejects a new receipt with
+missing evidence even if every prefill field was removed.
 
 ```bash
 target/release/bitnet mac m3-resident-scorecard --resident-receipt target/m3-resident-batched/answer.json

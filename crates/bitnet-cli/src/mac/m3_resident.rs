@@ -5,7 +5,10 @@ use super::{
     APPLE_M3_AIR_CPU_NEON, M3_RESIDENT_SCORECARD_BASELINE, M3_RESIDENT_SCORECARD_BASELINE_SHA256,
     command_output_trimmed, sha256_hex, write_m3_resident_scorecard,
 };
-use crate::commands::{AnswerCorpusCommand, answer_corpus::ResidentPrefill};
+use crate::commands::{
+    AnswerCorpusCommand,
+    answer_corpus::{M3_PREFILL_SCHEMA, ResidentPrefill},
+};
 use crate::model_cache;
 use anyhow::{Context, Result, ensure};
 use bitnet_common::apple_m3_air;
@@ -69,7 +72,7 @@ impl Run {
         // Reject a different checkout or corpus before opening a 1.2 GB model.
         let baseline =
             checked_input(M3_RESIDENT_SCORECARD_BASELINE, M3_RESIDENT_SCORECARD_BASELINE_SHA256)?;
-        checked_input(CORPUS, CORPUS_SHA256)?;
+        let corpus = checked_input(CORPUS, CORPUS_SHA256)?;
         let model = match self.model {
             Some(path) => path,
             None => model_cache::resolve_cache_root(None)?
@@ -112,7 +115,7 @@ impl Run {
             case_ids: Vec::new(),
         };
         eprintln!("Running five M3 Air CPU/NEON cases in {}", output.display());
-        command.write_receipt(APPLE_M3_AIR_CPU_NEON, Some(self.prefill))?;
+        command.write_receipt(APPLE_M3_AIR_CPU_NEON, Some((self.prefill, &corpus)))?;
         let (scorecard, markdown) = write_m3_resident_scorecard(
             &answer,
             &baseline,
@@ -129,10 +132,19 @@ impl Run {
     }
 }
 
+// Git may expand LF to CRLF on checkout. Only the two pinned repository
+// text files use the Git blob digest. Hash local receipts and models verbatim.
+pub(super) fn reference_sha256(bytes: &[u8]) -> Result<String> {
+    if !bytes.contains(&b'\r') {
+        return Ok(sha256_hex(bytes));
+    }
+    Ok(sha256_hex(std::str::from_utf8(bytes)?.replace("\r\n", "\n").as_bytes()))
+}
+
 fn checked_input(path: &str, sha: &str) -> Result<Vec<u8>> {
     let bytes = fs::read(path)
         .with_context(|| format!("cannot read {path}. Run from the repository root"))?;
-    ensure!(sha256_hex(&bytes) == sha, "{path} differs from the committed M3 Air reference");
+    ensure!(reference_sha256(&bytes)? == sha, "{path} differs from the committed M3 Air reference");
     Ok(bytes)
 }
 
@@ -171,18 +183,29 @@ impl Prefill {
     }
 }
 
+fn requires_prefill(receipt: &serde_json::Value) -> Result<bool> {
+    match receipt["schema_version"].as_str() {
+        Some("1.0.0") => Ok(false),
+        Some(M3_PREFILL_SCHEMA) => Ok(true),
+        _ => anyhow::bail!("unsupported M3 resident schema_version"),
+    }
+}
+
 pub(super) fn observed_prefill(
     resident: &serde_json::Value,
     cases: &[serde_json::Value],
 ) -> Result<Option<Prefill>> {
-    let Some(mode) = resident["resident_session"].get("prefill_mode") else {
+    let session = &resident["resident_session"];
+    if !requires_prefill(resident)? {
         ensure!(
-            cases.iter().all(|case| case["resident_session"].get("prefill_mode").is_none()
-                && case["timing"].get("prefill_forward_calls").is_none()),
-            "M3 cases record prefill without a session mode"
+            session.get("prefill_mode").is_none()
+                && cases.iter().all(|case| case["resident_session"].get("prefill_mode").is_none()
+                    && case["timing"].get("prefill_forward_calls").is_none()),
+            "legacy M3 receipts cannot contain prefill mode or forward calls"
         );
         return Ok(None);
-    };
+    }
+    let mode = session.get("prefill_mode").context("missing M3 prefill mode")?;
     let mut summary = Prefill {
         mode: serde_json::from_value(mode.clone()).context("invalid M3 prefill mode")?,
         tokens: 0,
@@ -217,10 +240,14 @@ pub(super) fn validate_prefill(receipt: &serde_json::Value) -> Result<Option<Pre
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .context("missing M3 measured_run_command")?;
-    let Some(raw) = receipt.get("prefill") else {
-        ensure!(!command.contains("m3-resident-run"), "missing M3 prefill metadata");
+    if !requires_prefill(receipt)? {
+        ensure!(
+            receipt.get("prefill").is_none() && !command.contains("m3-resident-run"),
+            "legacy M3 scorecard cannot contain a prefill result or run command"
+        );
         return Ok(None);
-    };
+    }
+    let raw = receipt.get("prefill").context("missing M3 prefill metadata")?;
     let summary: Prefill =
         serde_json::from_value(raw.clone()).context("invalid M3 prefill metadata")?;
     let tokens = super::M3_SCORECARD_CASES.iter().map(|case| case.3).sum::<usize>();
@@ -293,6 +320,30 @@ mod tests {
     }
 
     #[test]
+    fn apple_m3_local_run_accepts_git_line_endings_only() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("checkout");
+        let name = file.to_str().context("non-UTF8 test path")?;
+        for (path, sha) in [
+            (CORPUS, CORPUS_SHA256),
+            (M3_RESIDENT_SCORECARD_BASELINE, M3_RESIDENT_SCORECARD_BASELINE_SHA256),
+        ] {
+            let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path);
+            let lf = fs::read_to_string(reference)?.replace("\r\n", "\n");
+            let crlf = lf.replace('\n', "\r\n");
+            for text in [&lf, &crlf] {
+                fs::write(&file, text)?;
+                assert_eq!(checked_input(name, sha)?, text.as_bytes());
+            }
+            for changed in [format!("{crlf} "), lf.replace('\n', "\r")] {
+                fs::write(&file, changed)?;
+                assert!(checked_input(name, sha).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn apple_m3_local_run_never_overwrites_previous_evidence() -> Result<()> {
         let root = tempfile::tempdir()?;
         let dir = root.path().join("runs/example");
@@ -306,6 +357,7 @@ mod tests {
 
     fn measured(mode: &str) -> Result<Value> {
         let (mut resident, _) = test_m3_resident_scorecard_pair()?;
+        resident["schema_version"] = M3_PREFILL_SCHEMA.into();
         resident["resident_session"]["prefill_mode"] = mode.into();
         for case in resident["cases"].as_array_mut().context("no cases")? {
             let n = case["token_ids"]["prompt"].as_array().context("missing prompt")?.len() - 1;
@@ -323,6 +375,9 @@ mod tests {
         for (mode, calls) in [("sequential", 69), ("batched", 5)] {
             let resident = measured(mode)?;
             let scorecard = test_m3_scorecard(&resident)?;
+            assert_eq!(scorecard["schema_version"], M3_PREFILL_SCHEMA);
+            assert_eq!(scorecard["work_item"], "M3MBA-039");
+            crate::mac::validate_mac_receipt_value(Path::new("scorecard.json"), &scorecard)?;
             let summary = validate_prefill(&scorecard)?.context("missing prefill")?;
             assert_eq!(summary.label(), mode);
             assert_eq!(summary.tokens, 69);
@@ -345,10 +400,41 @@ mod tests {
     }
 
     #[test]
+    fn apple_m3_local_run_cannot_lose_all_prefill_evidence() -> Result<()> {
+        let path = Path::new("input.json");
+        let (mut stripped, _) = test_m3_resident_scorecard_pair()?;
+        // A versioned receipt with none of the new fields must never be
+        // interpreted as an old run, even with the legacy reproduction command.
+        let mut scorecard = test_m3_scorecard(&stripped)?;
+        stripped["schema_version"] = M3_PREFILL_SCHEMA.into();
+        scorecard["schema_version"] = M3_PREFILL_SCHEMA.into();
+        scorecard["work_item"] = "M3MBA-039".into();
+        assert!(crate::mac::validate_mac_receipt_value(path, &stripped).is_err());
+        assert!(test_m3_scorecard(&stripped).is_err());
+        assert!(crate::mac::validate_mac_receipt_value(path, &scorecard).is_err());
+        let mut current = measured("batched")?;
+        current["resident_session"]
+            .as_object_mut()
+            .context("session")?
+            .remove("cargo_profile_family");
+        for case in current["cases"].as_array_mut().context("cases")? {
+            case["resident_session"]
+                .as_object_mut()
+                .context("case")?
+                .remove("cargo_profile_family");
+        }
+        assert!(test_m3_scorecard(&current).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn apple_m3_local_run_rejects_inconsistent_prefill() -> Result<()> {
         let resident = measured("batched")?;
         let path = Path::new("input.json");
         for (key, wrong) in [
+            ("/schema_version", json!("1.0.0")),
+            ("/schema_version", json!("2.0.0")),
+            ("/resident_session", json!(null)),
             ("/resident_session/prefill_mode", json!("unknown")),
             ("/cases/0/resident_session/prefill_mode", json!("sequential")),
             ("/cases/0/timing/prefill_tokens", json!(19)),
@@ -362,6 +448,13 @@ mod tests {
         }
         let scorecard = test_m3_scorecard(&resident)?;
         for (key, wrong) in [
+            ("/schema_version", json!("1.0.0")),
+            ("/schema_version", json!(null)),
+            ("/work_item", json!("M3MBA-038")),
+            (
+                "/setup_build_friction/build_profile_for_measured_run",
+                json!(super::super::M3_UNRECORDED_PROFILE),
+            ),
             ("/prefill/mode", json!("sequential")),
             ("/prefill/tokens", json!(70)),
             ("/prefill/forward_calls", json!(69)),

@@ -18685,7 +18685,7 @@ fn build_m3_resident_scorecard(
         .with_context(|| format!("invalid JSON receipt {}", resident_path.display()))?;
     let baseline: serde_json::Value = serde_json::from_slice(baseline_bytes)
         .with_context(|| format!("invalid JSON receipt {}", baseline_path.display()))?;
-    let baseline_sha256 = sha256_hex(baseline_bytes);
+    let baseline_sha256 = m3_resident::reference_sha256(baseline_bytes)?;
     if baseline_sha256 != M3_RESIDENT_SCORECARD_BASELINE_SHA256 {
         anyhow::bail!(
             "M3 scorecard cold wall comparator requires committed baseline {} with SHA-256 {}",
@@ -18733,7 +18733,7 @@ fn build_m3_resident_scorecard(
         })
         .collect::<Vec<_>>();
     let mut scorecard = serde_json::json!({
-        "schema_version": "1.0.0",
+        "schema_version": resident["schema_version"],
         "artifact_kind": "bitnet_apple_m3_air_resident_scorecard",
         "status": "passed",
         "local_only": true,
@@ -18811,6 +18811,7 @@ fn build_m3_resident_scorecard(
         },
     });
     if let Some(prefill) = m3_resident::observed_prefill(&resident, resident_cases)? {
+        scorecard["work_item"] = "M3MBA-039".into();
         scorecard["setup_build_friction"]["measured_run_command"] = prefill.command().into();
         scorecard["prefill"] = serde_json::to_value(prefill)?;
     }
@@ -18874,7 +18875,9 @@ fn validate_m3_scorecard_pair(
     // M3MBA-035 receipts predate build metadata. Keep these usable without
     // inferring their profile from the command or from the rendering binary.
     let profile = session.get("cargo_profile_family");
-    if profile.is_some_and(|value| value.as_str() != Some("release")) {
+    if profile.is_some_and(|value| value.as_str() != Some("release"))
+        || (profile.is_none() && resident["schema_version"] != "1.0.0")
+    {
         anyhow::bail!("M3 scorecard requires a release-family resident run");
     }
     let load_ms = positive_f64_at(resident_path, session, &["model_load_ms"])?
@@ -18993,9 +18996,14 @@ fn validate_m3_resident_scorecard_receipt(
     path: &Path,
     receipt: &serde_json::Value,
 ) -> Result<(Option<usize>, Option<usize>)> {
-    require_exact_string_at(path, receipt, &["schema_version"], "1.0.0")?;
+    let measured = m3_resident::validate_prefill(receipt)?.is_some();
     require_exact_string_at(path, receipt, &["status"], "passed")?;
-    require_exact_string_at(path, receipt, &["work_item"], "M3MBA-038")?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["work_item"],
+        if measured { "M3MBA-039" } else { "M3MBA-038" },
+    )?;
     require_bool_at(path, receipt, &["local_only"], true)?;
     require_exact_string_at(path, receipt, &["requested_backend"], APPLE_M3_AIR_CPU_NEON)?;
     require_exact_string_at(path, receipt, &["selected_backend"], APPLE_M3_AIR_CPU_NEON)?;
@@ -19042,7 +19050,6 @@ fn validate_m3_resident_scorecard_receipt(
         )?;
     }
     m3_scorecard_profile(path, receipt)?;
-    m3_resident::validate_prefill(receipt)?;
     require_bool_at(path, receipt, &["memory", "available"], false)?;
     if receipt["memory"].get("bytes") != Some(&serde_json::Value::Null) {
         anyhow::bail!("{} memory.bytes must be null when unavailable", path.display());
@@ -19273,7 +19280,9 @@ fn m3_scorecard_profile<'a>(path: &Path, scorecard: &'a serde_json::Value) -> Re
         scorecard,
         &["setup_build_friction", "build_profile_for_measured_run"],
     )?;
-    if !matches!(profile, "release" | M3_UNRECORDED_PROFILE) {
+    if profile != "release"
+        && !(profile == M3_UNRECORDED_PROFILE && scorecard["schema_version"] == "1.0.0")
+    {
         anyhow::bail!("{} invalid M3 resident build profile {profile}", path.display());
     }
     Ok(profile)
@@ -27860,7 +27869,11 @@ fn validate_bitnet_eval_answer_corpus_receipt(
 ) -> Result<(Option<usize>, Option<usize>)> {
     let is_m3_local_answer_gate = expected_artifact_kind
         == bitnet_receipts_core::BITNET_APPLE_M3_AIR_LOCAL_ANSWER_CORPUS_ARTIFACT_KIND;
-    require_exact_string_at(path, receipt, &["schema_version"], "1.0.0")?;
+    // The M3 resident boundary checks its version together with the required
+    // prefill evidence. Other lanes and non-resident receipts stay at 1.0.0.
+    if !is_m3_local_answer_gate || receipt["resident_session"].is_null() {
+        require_exact_string_at(path, receipt, &["schema_version"], "1.0.0")?;
+    }
     require_exact_string_at(path, receipt, &["artifact_kind"], expected_artifact_kind)?;
     require_exact_string_at(path, receipt, &["model_family"], "bitnet")?;
     require_exact_string_at(path, receipt, &["prompt_template"], BITNET_M4_PROMPT_TEMPLATE)?;

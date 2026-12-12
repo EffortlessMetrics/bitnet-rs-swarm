@@ -7,6 +7,7 @@ Mac-oriented SLM check, ask, validate, and receipt-check wrappers
 Usage: bitnet mac [OPTIONS] <COMMAND>
 
 Commands:
+  m3-resident-run           Run and score the five M3 Air BitNet cases locally with cached files. Never downloads
   m3-resident-scorecard     Render a validated, local-only M3 BitNet resident-corpus scorecard
   models                    List Apple M4 model states, cache status, and selection guidance
   status                    Summarize Apple M4 dense SLM, BitNet, disk/cache, receipt, and command readiness

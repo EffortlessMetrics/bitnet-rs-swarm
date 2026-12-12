@@ -20,6 +20,8 @@ use std::{
 
 const RTX_5070_TI_CUDA: &str = "nvidia-rtx-5070-ti-cuda";
 const APPLE_M3_AIR_CPU_NEON: &str = bitnet_common::apple_m3_air::CPU_NEON_BACKEND;
+/// Resident runs from this version record the prefill mode and actual forward calls.
+pub(crate) const M3_PREFILL_SCHEMA: &str = "1.1.0";
 const INTEL_A770_OPENCL: &str = "intel-a770-opencl";
 const INTEL_ARC_A770_OPENCL: &str = "intel-arc-a770-opencl";
 const A770_BITNET_MODEL_CONTRACT: &str = "docs/model-contracts/bitnet-b1.58-2b-4t-i2s.yaml";
@@ -240,14 +242,17 @@ impl AnswerCorpusCommand {
         self.write_receipt(default_device, None)
     }
 
-    /// The Mac run command chooses the prefill mode and reserves stdout for
-    /// the checked scorecard. Standalone answer-corpus keeps its original output.
+    /// The Mac run command supplies the exact corpus bytes it verified and
+    /// reserves stdout for the scorecard. Standalone answer-corpus reads the path.
     pub(crate) fn write_receipt(
         &self,
         default_device: &str,
-        scorecard_prefill: Option<ResidentPrefill>,
+        m3_run: Option<(ResidentPrefill, &[u8])>,
     ) -> Result<()> {
-        let corpus = AnswerCorpus::load(&self.corpus)?;
+        let (corpus, scorecard_prefill) = match m3_run {
+            Some((mode, bytes)) => (AnswerCorpus::parse(&self.corpus, bytes)?, Some(mode)),
+            None => (AnswerCorpus::load(&self.corpus)?, None),
+        };
         let device =
             normalize_answer_corpus_device(self.device.as_deref().unwrap_or(default_device));
         if !matches!(
@@ -463,7 +468,7 @@ impl AnswerCorpusCommand {
             && !a770_opencl_answer_corpus;
 
         let receipt = json!({
-            "schema_version": "1.0.0",
+            "schema_version": if resident_session_summary.is_some() { M3_PREFILL_SCHEMA } else { "1.0.0" },
             "artifact_kind": artifact_kind,
             "timestamp": chrono::Utc::now().to_rfc3339(),
             "requested_backend": device.as_str(),
@@ -1650,10 +1655,13 @@ struct AnswerCorpus {
 
 impl AnswerCorpus {
     fn load(path: &Path) -> Result<Self> {
-        let corpus: Self = serde_yaml::from_slice(
-            &fs::read(path).with_context(|| format!("failed to read {}", path.display()))?,
-        )
-        .with_context(|| format!("failed to parse {}", path.display()))?;
+        let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+        Self::parse(path, &bytes)
+    }
+
+    fn parse(path: &Path, bytes: &[u8]) -> Result<Self> {
+        let corpus: Self = serde_yaml::from_slice(bytes)
+            .with_context(|| format!("failed to parse {}", path.display()))?;
         if corpus.schema != 1 {
             anyhow::bail!("unsupported answer corpus schema {}", corpus.schema);
         }
