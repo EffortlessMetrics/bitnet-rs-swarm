@@ -1,0 +1,21 @@
+timestamp = "2026-12-12T04:29:37Z"
+campaign = "apple-m3-macbook-air"
+item = "M3MBA-038"
+event = "merged"
+actor = "codex"
+branch = "codex/apple-m3-macbook-air/M3MBA-038-resident-proof"
+pr = 1956
+head_sha = "06cf975524b6c3e42f78dab1221a1908e9912cf0"
+merge_sha = "c458ea399420dfb4f1c7b1bbf07f1f8024275f2e"
+summary = "Verified the local M3 Air resident scorecard and its reproducible run command."
+artifacts = [
+  "https://github.com/EffortlessMetrics/bitnet-rs-swarm/pull/1747",
+  "https://github.com/EffortlessMetrics/bitnet-rs-swarm/pull/1956",
+  "docs/reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md",
+]
+notes = [
+  "The initial scorecard in #1747 merged on 2026-07-15T04:25:14Z from abbe307ed0aee965dbd621b6459f102423479766 as ffdc5c2f57f3d88f51169c369420205182eead1c.",
+  "#1956 supplied both local artifact paths, validated the wall-time comparison and checked all five answers and 14 generated token IDs against the pinned cold receipt. The producer recorded the release profile family for the session and each case.",
+  "The Apple M3 Air CPU/NEON release run passed all five gates with fallback=false, one model load, one tokenizer load and fresh KV caches per case. Local target/m3-bitnet-resident-answer.json SHA-256 7c83807f71ba2302f4ab2516d27bafb43dc0672d966c13c95b4efe34a96d89ac.",
+  "The next target is prompt prefill latency against this resident corpus. Concurrent host activity limits the run to correctness evidence. No broader hardware or performance claim.",
+]
