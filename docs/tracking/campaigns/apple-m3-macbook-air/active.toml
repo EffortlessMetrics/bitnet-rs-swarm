@@ -1725,8 +1725,10 @@ must_not_claim = [
 
 [[work_item]]
 id = "M3MBA-038"
-status = "ready"
-branch = "codex/apple-m3-macbook-air/M3MBA-038-resident-scorecard"
+status = "pr_open"
+branch = "codex/apple-m3-macbook-air/M3MBA-038-resident-proof"
+pr = 1956
+head_sha = "24a1cc2511f9cb9d717ade29fa0a1e50eb6f7d10"
 stackable = false
 review_mode = "codex_premerge"
 merge_policy = "automerge_when_green"
@@ -1736,7 +1738,8 @@ acceptance = "Add one explicit, local-only M3 BitNet resident-corpus scorecard p
 commands = [
   "cargo fmt --all -- --check",
   "cargo test --locked -p bitnet-cli --no-default-features --features cpu,full-cli apple_m3",
-  "cargo run --release --locked -p bitnet-cli --no-default-features --features cpu,full-cli -- answer-corpus --device apple-m3-air-cpu-neon --resident-session --fail-on-quality --json-out target/m3-bitnet-resident-answer.json",
+  "cargo run --release --locked -p bitnet-cli --no-default-features --features cpu,full-cli -- answer-corpus --device apple-m3-air-cpu-neon --model ~/Library/Caches/bitnet-rs/models/microsoft-bitnet-2b-i2s/ggml-model-i2_s.gguf --tokenizer ~/Library/Caches/bitnet-rs/tokenizers/microsoft-bitnet-2b/04c3b9ad9361b824064a1f25ea60a8be9599b127/tokenizer.json --resident-session --fail-on-quality --json-out target/m3-bitnet-resident-answer.json",
+  "target/release/bitnet mac receipts-check target/m3-bitnet-resident-answer.json --json",
   "target/release/bitnet mac m3-resident-scorecard --resident-receipt target/m3-bitnet-resident-answer.json --json-out target/m3-bitnet-resident-scorecard.json --markdown-out target/m3-bitnet-resident-scorecard.md",
   "target/release/bitnet mac receipts-check target/m3-bitnet-resident-scorecard.json --json",
   "cargo run --locked -p xtask --no-default-features -- campaign check apple-m3-macbook-air",

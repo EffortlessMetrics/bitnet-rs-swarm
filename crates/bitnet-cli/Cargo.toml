@@ -11,6 +11,7 @@ categories.workspace = true
 description = "Command-line interface for BitNet inference"
 include = [
   "src/**",
+  "build.rs",
   "Cargo.toml",
 ]
 
