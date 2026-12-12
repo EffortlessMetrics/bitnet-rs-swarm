@@ -89,6 +89,23 @@ const M3_RESIDENT_SCORECARD_REPORT: &str =
 const M3_RESIDENT_SCORECARD_DEFAULT_RECEIPT: &str = "target/m3-bitnet-resident-scorecard.json";
 const M3_RESIDENT_SCORECARD_DEFAULT_MARKDOWN: &str = "target/m3-bitnet-resident-scorecard.md";
 const M3_COLD_BASELINE_WALL_MS: f64 = 82_901.0;
+// Keep receipts-check usable away from the checkout. The round-trip test below
+// verifies this compact projection against the SHA-bound cold receipt.
+const M3_SCORECARD_CASES: [(&str, &str, &[u32]); 5] = [
+    ("math_2_plus_2", "4", &[19, 128009]),
+    ("capital_france", "Paris", &[60704, 128009]),
+    ("repeat_colors", "red blue green", &[1171, 6437, 6307, 128009]),
+    ("say_ok", "OK", &[4012, 128009]),
+    ("yes_no_water", "No. N/A", &[2822, 13, 452, 10576]),
+];
+const M3_RESIDENT_RUN_COMMAND: &str = concat!(
+    "cargo run --release --locked -p bitnet-cli --no-default-features --features cpu,full-cli -- ",
+    "answer-corpus --device apple-m3-air-cpu-neon ",
+    "--model ~/Library/Caches/bitnet-rs/models/microsoft-bitnet-2b-i2s/ggml-model-i2_s.gguf ",
+    "--tokenizer ~/Library/Caches/bitnet-rs/tokenizers/microsoft-bitnet-2b/",
+    "04c3b9ad9361b824064a1f25ea60a8be9599b127/tokenizer.json ",
+    "--resident-session --fail-on-quality --json-out target/m3-bitnet-resident-answer.json",
+);
 const MAC_VALIDATE_DEFAULT_RECEIPT: &str = "target/apple-m4-productization/mac-validate.json";
 const MAC_BENCHMARK_DEFAULT_RECEIPT: &str = "target/apple-m4-slm-eval-v2/mac-benchmark.json";
 const MAC_BENCHMARK_PREFLIGHT_DEFAULT_RECEIPT: &str =
@@ -1679,13 +1696,7 @@ impl MacCommand {
     pub async fn execute(self, explicit_device_label: Option<&str>) -> Result<()> {
         match self.action {
             MacAction::M3ResidentScorecard { resident_receipt, json_out, markdown_out, json } => {
-                run_m3_resident_scorecard(
-                    &resident_receipt,
-                    Path::new(M3_RESIDENT_SCORECARD_BASELINE),
-                    &json_out,
-                    &markdown_out,
-                    json,
-                )
+                run_m3_resident_scorecard(&resident_receipt, &json_out, &markdown_out, json)
             }
             MacAction::Models { cache_dir, json } => {
                 ensure_supported_mac_device(explicit_device_label, "mac models")?;
@@ -18608,23 +18619,53 @@ fn bitnet_warm_profile_set_receipt_json(
 
 fn run_m3_resident_scorecard(
     resident_path: &Path,
-    baseline_path: &Path,
     json_out: &Path,
     markdown_out: &Path,
     json: bool,
 ) -> Result<()> {
     let resident_bytes = std::fs::read(resident_path)
         .with_context(|| format!("failed to read {}", resident_path.display()))?;
+    let baseline_path = Path::new(M3_RESIDENT_SCORECARD_BASELINE);
     let baseline_bytes = std::fs::read(baseline_path)
         .with_context(|| format!("failed to read {}", baseline_path.display()))?;
-    let resident: serde_json::Value = serde_json::from_slice(&resident_bytes)
+    let scorecard = build_m3_resident_scorecard(resident_path, &resident_bytes, &baseline_bytes)?;
+    validate_m3_resident_scorecard_receipt(json_out, &scorecard)?;
+    let markdown = render_m3_resident_scorecard(json_out, &scorecard)?;
+    write_json_receipt(json_out, &scorecard)?;
+    if let Some(parent) = markdown_out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    std::fs::write(markdown_out, markdown)
+        .with_context(|| format!("failed to write {}", markdown_out.display()))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&scorecard)?);
+    } else {
+        println!("M3 resident scorecard: passed");
+        println!("JSON: {}", json_out.display());
+        println!("Markdown: {}", markdown_out.display());
+        println!("Next target: prompt_prefill_latency");
+    }
+    Ok(())
+}
+
+fn m3_wall_comparison(resident_wall_ms: f64) -> (f64, f64) {
+    let reduction = (M3_COLD_BASELINE_WALL_MS - resident_wall_ms) / M3_COLD_BASELINE_WALL_MS;
+    (round3(reduction * 100.0), round3(M3_COLD_BASELINE_WALL_MS / resident_wall_ms))
+}
+
+fn build_m3_resident_scorecard(
+    resident_path: &Path,
+    resident_bytes: &[u8],
+    baseline_bytes: &[u8],
+) -> Result<serde_json::Value> {
+    let baseline_path = Path::new(M3_RESIDENT_SCORECARD_BASELINE);
+    let resident: serde_json::Value = serde_json::from_slice(resident_bytes)
         .with_context(|| format!("invalid JSON receipt {}", resident_path.display()))?;
-    let baseline: serde_json::Value = serde_json::from_slice(&baseline_bytes)
+    let baseline: serde_json::Value = serde_json::from_slice(baseline_bytes)
         .with_context(|| format!("invalid JSON receipt {}", baseline_path.display()))?;
-    let baseline_sha256 = sha256_hex(&baseline_bytes);
-    if baseline_path != Path::new(M3_RESIDENT_SCORECARD_BASELINE)
-        || baseline_sha256 != M3_RESIDENT_SCORECARD_BASELINE_SHA256
-    {
+    let baseline_sha256 = sha256_hex(baseline_bytes);
+    if baseline_sha256 != M3_RESIDENT_SCORECARD_BASELINE_SHA256 {
         anyhow::bail!(
             "M3 scorecard cold wall comparator requires committed baseline {} with SHA-256 {}",
             M3_RESIDENT_SCORECARD_BASELINE,
@@ -18632,17 +18673,21 @@ fn run_m3_resident_scorecard(
         );
     }
 
+    require_exact_string_at(
+        resident_path,
+        &resident,
+        &["artifact_kind"],
+        bitnet_receipts_core::BITNET_APPLE_M3_AIR_LOCAL_ANSWER_CORPUS_ARTIFACT_KIND,
+    )?;
     validate_mac_receipt_value(resident_path, &resident)?;
     validate_mac_receipt_value(baseline_path, &baseline)?;
     validate_m3_scorecard_pair(resident_path, &resident, baseline_path, &baseline)?;
 
-    let resident_cases = resident["cases"].as_array().expect("validated cases");
-    let baseline_cases = baseline["cases"].as_array().expect("validated cases");
+    let resident_cases = resident["cases"].as_array().context("missing M3 corpus cases")?;
+    let baseline_cases = baseline["cases"].as_array().context("missing M3 corpus cases")?;
     let resident_wall_ms =
         positive_f64_at(resident_path, &resident, &["resident_session", "total_wall_ms"])?;
-    let improvement_pct =
-        (M3_COLD_BASELINE_WALL_MS - resident_wall_ms) / M3_COLD_BASELINE_WALL_MS * 100.0;
-    let speedup = M3_COLD_BASELINE_WALL_MS / resident_wall_ms;
+    let (improvement_pct, speedup) = m3_wall_comparison(resident_wall_ms);
     let per_case = resident_cases
         .iter()
         .zip(baseline_cases)
@@ -18678,7 +18723,7 @@ fn run_m3_resident_scorecard(
         "fallback_used": false,
         "evidence": {
             "resident_receipt": resident_path,
-            "resident_receipt_sha256": sha256_hex(&resident_bytes),
+            "resident_receipt_sha256": sha256_hex(resident_bytes),
             "cold_baseline_receipt": baseline_path,
             "cold_baseline_receipt_sha256": baseline_sha256,
             "comparison_report": M3_RESIDENT_SCORECARD_REPORT,
@@ -18709,15 +18754,15 @@ fn run_m3_resident_scorecard(
             "setup_measurement_status": "not_measured_by_source_receipts",
             "build_measurement_status": "not_measured_by_source_receipts",
             "build_profile_for_measured_run": "release",
-            "measured_run_command": "cargo run --release --locked -p bitnet-cli --no-default-features --features cpu,full-cli -- answer-corpus --device apple-m3-air-cpu-neon --resident-session --fail-on-quality --json-out target/m3-bitnet-resident-answer.json",
+            "measured_run_command": M3_RESIDENT_RUN_COMMAND,
         },
         "timing": {
             "cold": m3_case_timing_summary(baseline_path, baseline_cases)?,
             "resident": m3_case_timing_summary(resident_path, resident_cases)?,
             "cold_full_corpus_wall_ms": M3_COLD_BASELINE_WALL_MS,
             "resident_full_corpus_wall_ms": resident_wall_ms,
-            "wall_time_improvement_pct": round3(improvement_pct),
-            "wall_time_speedup": round3(speedup),
+            "wall_time_improvement_pct": improvement_pct,
+            "wall_time_speedup": speedup,
         },
         "memory": {
             "available": false,
@@ -18742,22 +18787,7 @@ fn run_m3_resident_scorecard(
             "serve": false,
         },
     });
-    write_json_receipt(json_out, &scorecard)?;
-    if let Some(parent) = markdown_out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    std::fs::write(markdown_out, render_m3_resident_scorecard(&scorecard))
-        .with_context(|| format!("failed to write {}", markdown_out.display()))?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&scorecard)?);
-    } else {
-        println!("M3 resident scorecard: passed");
-        println!("JSON: {}", json_out.display());
-        println!("Markdown: {}", markdown_out.display());
-        println!("Next target: prompt_prefill_latency");
-    }
-    Ok(())
+    Ok(scorecard)
 }
 
 fn validate_m3_scorecard_pair(
@@ -18771,6 +18801,15 @@ fn validate_m3_scorecard_pair(
         anyhow::bail!("{} must be a cold, non-resident baseline", baseline_path.display());
     }
     for fields in [
+        &["backend"][..],
+        &["corpus", "name"][..],
+        &["corpus", "selected_case_ids"][..],
+        &["corpus", "selected_case_count"][..],
+        &["generation", "mode"][..],
+        &["generation", "deterministic"][..],
+        &["generation", "strict_loader"][..],
+        &["generation", "temperature"][..],
+        &["model", "fallback_loader_used"][..],
         &["model", "sha256"][..],
         &["tokenizer", "authority", "source"][..],
         &["tokenizer", "authority", "sha256"][..],
@@ -18799,17 +18838,21 @@ fn validate_m3_scorecard_pair(
     let baseline_cases = baseline["cases"]
         .as_array()
         .ok_or_else(|| anyhow!("{} cases must be an array", baseline_path.display()))?;
-    if resident_cases.len() != 5 || baseline_cases.len() != 5 {
+    if resident_cases.len() != M3_SCORECARD_CASES.len()
+        || baseline_cases.len() != resident_cases.len()
+    {
         anyhow::bail!("M3 resident scorecard requires exactly five resident and baseline cases");
     }
-    const CASE_IDS: [&str; 5] =
-        ["math_2_plus_2", "capital_france", "repeat_colors", "say_ok", "yes_no_water"];
+    let session = &resident["resident_session"];
+    let load_ms = positive_f64_at(resident_path, session, &["model_load_ms"])?
+        + positive_f64_at(resident_path, session, &["tokenizer_load_ms"])?;
+    let mut generation_ms = 0.0;
     for (index, (resident_case, baseline_case)) in
         resident_cases.iter().zip(baseline_cases).enumerate()
     {
         let id = baseline_case["id"].as_str().unwrap_or("<missing>");
-        if id != CASE_IDS[index] {
-            anyhow::bail!("M3 scorecard case {index} must be {}", CASE_IDS[index]);
+        if id != M3_SCORECARD_CASES[index].0 {
+            anyhow::bail!("M3 scorecard case {index} must be {}", M3_SCORECARD_CASES[index].0);
         }
         if resident_case["id"] != baseline_case["id"] {
             anyhow::bail!("M3 scorecard case {index} ID does not match baseline");
@@ -18820,6 +18863,8 @@ fn validate_m3_scorecard_pair(
             }
         }
         if resident_case["prompt"]["rendered_sha256"] != baseline_case["prompt"]["rendered_sha256"]
+            || resident_case["prompt"]["rendered_text"] != baseline_case["prompt"]["rendered_text"]
+            || resident_case["token_ids"]["prompt"] != baseline_case["token_ids"]["prompt"]
         {
             anyhow::bail!(
                 "M3 scorecard case {index} ({id}) rendered prompt does not match baseline"
@@ -18828,21 +18873,55 @@ fn validate_m3_scorecard_pair(
         if resident_case["answer"] != baseline_case["answer"] {
             anyhow::bail!("M3 scorecard case {index} ({id}) answer does not match baseline");
         }
-        if resident_case["token_ids"]["generated"] != baseline_case["token_ids"]["generated"] {
+        if resident_case["token_ids"]["generated"] != baseline_case["token_ids"]["generated"]
+            || resident_case["tokens"]["generated_ids"] != baseline_case["token_ids"]["generated"]
+        {
             anyhow::bail!(
                 "M3 scorecard case {index} ({id}) generated token IDs do not match baseline"
             );
         }
+        for field in ["source", "sha256", "ggml_pre"] {
+            if resident_case["tokenizer"]["authority"][field]
+                != baseline["tokenizer"]["authority"][field]
+            {
+                anyhow::bail!(
+                    "M3 scorecard case {id} tokenizer authority {field} does not match baseline"
+                );
+            }
+        }
         require_exact_string_at(resident_path, resident_case, &["status"], "passed")?;
         require_bool_at(resident_path, resident_case, &["quality", "passed"], true)?;
+        if resident_case["quality"]["gate_kind"] != baseline_case["quality"]["gate_kind"]
+            || !resident_case["quality"]["failed_rules"].as_array().is_some_and(Vec::is_empty)
+        {
+            anyhow::bail!("M3 scorecard case {id} must pass its baseline answer gate");
+        }
+        // The resident producer charges both loads to the first case only.
+        for field in ["model_load_ms", "tokenizer_load_ms"] {
+            let expected = if index == 0 { session[field].as_f64() } else { Some(0.0) };
+            if resident_case["timing"][field].as_f64() != expected {
+                anyhow::bail!(
+                    "M3 scorecard case {id} {field} disagrees with resident load accounting"
+                );
+            }
+        }
+        let case_ms = positive_f64_at(resident_path, resident_case, &["timing", "total_ms"])?;
+        generation_ms += case_ms;
         for field in ["prefill_ms", "first_token_ms", "decode_steady_state_tok_s"] {
-            positive_f64_at(resident_path, resident_case, &["timing", field])?;
+            let measured = positive_f64_at(resident_path, resident_case, &["timing", field])?;
+            if field.ends_with("_ms") && measured > case_ms {
+                anyhow::bail!("M3 scorecard case {id} {field} exceeds case duration");
+            }
             positive_f64_at(baseline_path, baseline_case, &["timing", field])?;
         }
     }
-    positive_f64_at(resident_path, resident, &["resident_session", "model_load_ms"])?;
-    positive_f64_at(resident_path, resident, &["resident_session", "tokenizer_load_ms"])?;
-    positive_f64_at(resident_path, resident, &["resident_session", "total_wall_ms"])?;
+    let recorded_ms = positive_f64_at(resident_path, session, &["case_generation_total_ms"])?;
+    if (generation_ms - recorded_ms).abs() > 0.001 {
+        anyhow::bail!("M3 resident case_generation_total_ms must match the sum of case durations");
+    }
+    if positive_f64_at(resident_path, session, &["total_wall_ms"])? < load_ms + generation_ms {
+        anyhow::bail!("M3 resident wall time cannot be shorter than loads and case generation");
+    }
     Ok(())
 }
 
@@ -18878,6 +18957,11 @@ fn validate_m3_resident_scorecard_receipt(
         BITNET_M4_EXPECTED_TOKENIZER_SHA256,
     )?;
     require_bool_at(path, receipt, &["identity", "tokenizer_strict"], true)?;
+    for field in ["requested_backend", "selected_backend", "runtime_api", "fallback_used"] {
+        if receipt["identity"][field] != receipt[field] {
+            anyhow::bail!("{} inconsistent M3 scorecard identity.{field}", path.display());
+        }
+    }
     require_bool_at(
         path,
         receipt,
@@ -18899,9 +18983,19 @@ fn validate_m3_resident_scorecard_receipt(
         "prompt_prefill_latency",
     )?;
     require_u64_exact(path, receipt, &["next_optimization_target", "count"], 1)?;
-    positive_f64_at(path, receipt, &["timing", "cold_full_corpus_wall_ms"])?;
-    positive_f64_at(path, receipt, &["timing", "resident_full_corpus_wall_ms"])?;
-    finite_f64_at(path, receipt, &["timing", "wall_time_improvement_pct"])?;
+    let resident_wall =
+        positive_f64_at(path, receipt, &["timing", "resident_full_corpus_wall_ms"])?;
+    let (improvement, speedup) = m3_wall_comparison(resident_wall);
+    for (field, expected) in [
+        ("cold_full_corpus_wall_ms", M3_COLD_BASELINE_WALL_MS),
+        ("wall_time_improvement_pct", improvement),
+        ("wall_time_speedup", speedup),
+    ] {
+        let actual = finite_f64_at(path, receipt, &["timing", field])?;
+        if !expected.is_finite() || (actual - expected).abs() > 1e-9 {
+            anyhow::bail!("{} timing.{field} must be {expected}, got {actual}", path.display());
+        }
+    }
     positive_f64_at(path, receipt, &["timing", "wall_time_speedup"])?;
     for field in [
         "broad_apple_silicon",
@@ -18942,34 +19036,46 @@ fn validate_m3_resident_scorecard_receipt(
     let per_case = receipt["per_case"]
         .as_array()
         .ok_or_else(|| anyhow!("{} per_case must be an array", path.display()))?;
-    const CASE_IDS: [&str; 5] =
-        ["math_2_plus_2", "capital_france", "repeat_colors", "say_ok", "yes_no_water"];
-    if per_case.len() != CASE_IDS.len() {
+    if per_case.len() != M3_SCORECARD_CASES.len() {
         anyhow::bail!("{} scorecard must contain exactly five per_case rows", path.display());
     }
-    for (index, case) in per_case.iter().enumerate() {
-        require_exact_string_at(path, case, &["id"], CASE_IDS[index])?;
-        require_non_empty_string_at(path, case, &["answer"])?;
+    let mut generated_tokens = 0;
+    for (case, (id, answer, expected_ids)) in per_case.iter().zip(M3_SCORECARD_CASES) {
+        require_exact_string_at(path, case, &["id"], id)?;
+        require_exact_string_at(path, case, &["answer"], answer)?;
         require_bool_at(path, case, &["answer_text_parity"], true)?;
         require_bool_at(path, case, &["generated_token_id_parity"], true)?;
         let ids = case["generated_token_ids"].as_array().ok_or_else(|| {
-            anyhow!("{} per_case[{index}] generated_token_ids must be an array", path.display())
+            anyhow!("{} case {id} generated_token_ids must be an array", path.display())
         })?;
-        if ids.is_empty() {
+        if case["generated_token_ids"] != serde_json::json!(expected_ids) {
             anyhow::bail!(
-                "{} per_case[{index}] generated_token_ids must not be empty",
+                "{} case {id} generated_token_ids differ from the cold baseline",
                 path.display()
             );
         }
-        for phase in ["cold", "resident"] {
-            for metric in
-                ["prefill_ms", "time_to_first_token_ms", "steady_decode_tokens_per_second"]
-            {
-                positive_f64_at(path, case, &[phase, metric])?;
+        generated_tokens += ids.len();
+    }
+    for phase in ["cold", "resident"] {
+        for metric in ["model_load_ms", "tokenizer_load_ms"] {
+            positive_f64_at(path, receipt, &["timing", phase, metric, "total"])?;
+        }
+        for metric in ["prefill_ms", "time_to_first_token_ms", "steady_decode_tokens_per_second"] {
+            let values = per_case
+                .iter()
+                .map(|case| positive_f64_at(path, case, &[phase, metric]))
+                .collect::<Result<Vec<_>>>()?;
+            let expected = timing_metric_summary(&values);
+            for stat in ["total", "mean", "min", "max"] {
+                let fields = ["timing", phase, metric, stat];
+                let actual = positive_f64_at(path, receipt, &fields)?;
+                if (actual - finite_f64_at(path, &expected, &[stat])?).abs() > 1e-9 {
+                    anyhow::bail!("{} inconsistent {}", path.display(), fields.join("."));
+                }
             }
         }
     }
-    Ok((Some(5), Some(14)))
+    Ok((Some(per_case.len()), Some(generated_tokens)))
 }
 
 fn finite_f64_at(path: &Path, value: &serde_json::Value, fields: &[&str]) -> Result<f64> {
@@ -19035,36 +19141,87 @@ fn timing_metric_summary(values: &[f64]) -> serde_json::Value {
     })
 }
 
-fn render_m3_resident_scorecard(scorecard: &serde_json::Value) -> String {
-    let improvement = scorecard["timing"]["wall_time_improvement_pct"].as_f64().unwrap();
-    let wall_change = if improvement >= 0.0 {
-        format!("{improvement:.1}% faster")
+fn render_m3_resident_scorecard(path: &Path, scorecard: &serde_json::Value) -> Result<String> {
+    use std::fmt::Write as _;
+
+    let timing = |fields: &[&str]| finite_f64_at(path, &scorecard["timing"], fields);
+    let evidence = |field: &str| require_non_empty_string_at(path, scorecard, &["evidence", field]);
+    let improvement = timing(&["wall_time_improvement_pct"])?;
+    let wall_change = if improvement > 0.0 {
+        format!("{improvement:.1}% less wall time")
+    } else if improvement < 0.0 {
+        format!("{:.1}% more wall time", -improvement)
     } else {
-        format!("{:.1}% slower", -improvement)
+        "unchanged wall time".to_string()
     };
-    format!(
-        "# M3 BitNet Resident Scorecard\n\nStatus: **passed** (local receipt validation only; no model run or download).\n\n| Metric | Cold baseline | Resident |\n| --- | ---: | ---: |\n| Full corpus wall | {:.3} s | {:.3} s |\n| Model load total | {:.3} s | {:.3} s |\n| Tokenizer load total | {:.3} s | {:.3} s |\n| Prefill mean | {:.3} s | {:.3} s |\n| Time to first token mean | {:.3} s | {:.3} s |\n| Steady decode mean | {:.3} tok/s | {:.3} tok/s |\n\nWall-time change: **{} ({:.3}x)**. Memory: not exposed by the answer-corpus receipt.\n\nCorrectness: 5/5 quality gates; exact answer-text and generated-token-ID parity; fallback=false; fresh KV cache per case; one resident model/tokenizer load.\n\nEvidence: `{}` (SHA-256 `{}`), compared with `{}`.\n\nNext optimization target (exactly one): **prompt prefill latency**, compared using per-case `timing.prefill_ms` and `timing.first_token_ms` against this resident receipt.\n\nClaim boundary: exact M3 MacBook Air CPU/NEON profile only; no broad Apple Silicon, M4, accelerator, chat, or server claim.\n",
-        scorecard["timing"]["cold_full_corpus_wall_ms"].as_f64().unwrap() / 1000.0,
-        scorecard["timing"]["resident_full_corpus_wall_ms"].as_f64().unwrap() / 1000.0,
-        scorecard["timing"]["cold"]["model_load_ms"]["total"].as_f64().unwrap() / 1000.0,
-        scorecard["timing"]["resident"]["model_load_ms"]["total"].as_f64().unwrap() / 1000.0,
-        scorecard["timing"]["cold"]["tokenizer_load_ms"]["total"].as_f64().unwrap() / 1000.0,
-        scorecard["timing"]["resident"]["tokenizer_load_ms"]["total"].as_f64().unwrap() / 1000.0,
-        scorecard["timing"]["cold"]["prefill_ms"]["mean"].as_f64().unwrap() / 1000.0,
-        scorecard["timing"]["resident"]["prefill_ms"]["mean"].as_f64().unwrap() / 1000.0,
-        scorecard["timing"]["cold"]["time_to_first_token_ms"]["mean"].as_f64().unwrap() / 1000.0,
-        scorecard["timing"]["resident"]["time_to_first_token_ms"]["mean"].as_f64().unwrap()
-            / 1000.0,
-        scorecard["timing"]["cold"]["steady_decode_tokens_per_second"]["mean"].as_f64().unwrap(),
-        scorecard["timing"]["resident"]["steady_decode_tokens_per_second"]["mean"]
-            .as_f64()
-            .unwrap(),
-        wall_change,
-        scorecard["timing"]["wall_time_speedup"].as_f64().unwrap(),
-        scorecard["evidence"]["resident_receipt"].as_str().unwrap(),
-        scorecard["evidence"]["resident_receipt_sha256"].as_str().unwrap(),
-        scorecard["evidence"]["cold_baseline_receipt"].as_str().unwrap(),
-    )
+    let mut report = format!(
+        "# M3 BitNet Resident Scorecard
+
+**Passed** on the exact M3 MacBook Air CPU/NEON profile. All five answer gates passed.
+Answers and generated token IDs match the cold baseline. Each case used a fresh KV cache.
+The resident session loaded the model and tokenizer once each with `fallback=false`.
+
+| Metric | Committed cold baseline | Measured resident run |
+| --- | ---: | ---: |
+| Full corpus wall | {:.3} s | {:.3} s |
+| Model load total | {:.3} s | {:.3} s |
+| Tokenizer load total | {:.3} s | {:.3} s |
+| Prefill mean | {:.3} s | {:.3} s |
+| Time to first token mean | {:.3} s | {:.3} s |
+| Steady decode mean | {:.3} tok/s | {:.3} tok/s |
+
+The resident run used **{wall_change}** ({:.3}x).
+
+| Case | Answer | Resident prefill | First token | Steady decode |
+| --- | --- | ---: | ---: | ---: |
+",
+        timing(&["cold_full_corpus_wall_ms"])? / 1000.0,
+        timing(&["resident_full_corpus_wall_ms"])? / 1000.0,
+        timing(&["cold", "model_load_ms", "total"])? / 1000.0,
+        timing(&["resident", "model_load_ms", "total"])? / 1000.0,
+        timing(&["cold", "tokenizer_load_ms", "total"])? / 1000.0,
+        timing(&["resident", "tokenizer_load_ms", "total"])? / 1000.0,
+        timing(&["cold", "prefill_ms", "mean"])? / 1000.0,
+        timing(&["resident", "prefill_ms", "mean"])? / 1000.0,
+        timing(&["cold", "time_to_first_token_ms", "mean"])? / 1000.0,
+        timing(&["resident", "time_to_first_token_ms", "mean"])? / 1000.0,
+        timing(&["cold", "steady_decode_tokens_per_second", "mean"])?,
+        timing(&["resident", "steady_decode_tokens_per_second", "mean"])?,
+        timing(&["wall_time_speedup"])?,
+    );
+    for case in scorecard["per_case"].as_array().context("missing M3 scorecard rows")? {
+        writeln!(
+            report,
+            "| `{}` | {} | {:.3} s | {:.3} s | {:.3} tok/s |",
+            require_non_empty_string_at(path, case, &["id"])?,
+            require_non_empty_string_at(path, case, &["answer"])?,
+            positive_f64_at(path, case, &["resident", "prefill_ms"])? / 1000.0,
+            positive_f64_at(path, case, &["resident", "time_to_first_token_ms"])? / 1000.0,
+            positive_f64_at(path, case, &["resident", "steady_decode_tokens_per_second"])?,
+        )?;
+    }
+    writeln!(
+        report,
+        "
+**Next target** is prompt prefill latency. Compare per-case `timing.prefill_ms` and
+`timing.first_token_ms` against this resident run.
+
+The measurement requires a release build and cached model and tokenizer.
+The receipts omit setup time, build time and peak memory. Rendering only reads local receipts.
+
+- Resident receipt `{}` (SHA-256 `{}`)
+- Cold receipt `{}` (SHA-256 `{}`)
+- Cold process wall time from `{}`
+
+These results apply only to this M3 Air corpus. They do not establish broad Apple Silicon,
+M4, accelerator, chat or server performance.",
+        evidence("resident_receipt")?,
+        evidence("resident_receipt_sha256")?,
+        evidence("cold_baseline_receipt")?,
+        evidence("cold_baseline_receipt_sha256")?,
+        evidence("comparison_report")?,
+    )?;
+    Ok(report)
 }
 
 fn run_receipts_check(path: &Path, regression_baseline: Option<&Path>, json: bool) -> Result<()> {
@@ -32692,11 +32849,12 @@ mod tests {
         Ok(())
     }
 
-    fn test_m3_resident_scorecard_pair() -> (serde_json::Value, serde_json::Value) {
-        let baseline: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../ci/hardware/apple-silicon-macbook/2026-05-12/m3-air/microsoft-2b-bitnet-local-answer.json"
-        ))
-        .expect("committed M3 cold baseline must parse");
+    const M3_COLD_RECEIPT: &[u8] = include_bytes!(
+        "../../../ci/hardware/apple-silicon-macbook/2026-05-12/m3-air/microsoft-2b-bitnet-local-answer.json"
+    );
+
+    fn test_m3_resident_scorecard_pair() -> Result<(serde_json::Value, serde_json::Value)> {
+        let baseline: serde_json::Value = serde_json::from_slice(M3_COLD_RECEIPT)?;
         let mut resident = baseline.clone();
         resident["resident_session"] = serde_json::json!({
             "enabled": true,
@@ -32705,12 +32863,18 @@ mod tests {
             "case_count": 5,
             "model_load_ms": 8_900.0,
             "tokenizer_load_ms": 200.0,
-            "total_wall_ms": 61_400.0,
+            "case_generation_total_ms": 53_077.0,
+            "total_wall_ms": 63_000.0,
             "kv_cache_reuse_policy": "recreated_per_case_for_prompt_isolation",
             "timeout_enforcement": "post_completion_observation",
         });
-        for (index, case) in resident["cases"].as_array_mut().expect("cases").iter_mut().enumerate()
+        for (index, case) in
+            resident["cases"].as_array_mut().context("missing cold cases")?.iter_mut().enumerate()
         {
+            case["tokenizer"]["authority"] = baseline["tokenizer"]["authority"].clone();
+            case["timing"]["model_load_ms"] = if index == 0 { 8_900.0 } else { 0.0 }.into();
+            case["timing"]["tokenizer_load_ms"] = if index == 0 { 200.0 } else { 0.0 }.into();
+            case["timing"]["total_ms"] = case["latency"]["total_ms"].clone();
             case["resident_session"] = serde_json::json!({
                 "enabled": true,
                 "case_index": index,
@@ -32720,13 +32884,114 @@ mod tests {
                 "timeout_enforcement": "post_completion_observation",
             });
         }
-        (resident, baseline)
+        Ok((resident, baseline))
+    }
+
+    fn test_m3_scorecard(resident: &serde_json::Value) -> Result<serde_json::Value> {
+        build_m3_resident_scorecard(
+            Path::new("resident.json"),
+            &serde_json::to_vec(resident)?,
+            M3_COLD_RECEIPT,
+        )
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_round_trip() -> Result<()> {
+        let (mut resident, _) = test_m3_resident_scorecard_pair()?;
+        for (wall_ms, change, ratio) in
+            [(63_000.0, 24.006, 1.316), (82_901.0, 0.0, 1.0), (91_000.0, -9.769, 0.911)]
+        {
+            resident["resident_session"]["total_wall_ms"] = wall_ms.into();
+            let scorecard = test_m3_scorecard(&resident)?;
+            assert_eq!(scorecard["timing"]["wall_time_improvement_pct"], change);
+            assert_eq!(scorecard["timing"]["wall_time_speedup"], ratio);
+            let parsed = serde_json::from_slice(&serde_json::to_vec_pretty(&scorecard)?)?;
+            let summary = validate_mac_receipt_value(Path::new("scorecard.json"), &parsed)?;
+            assert_eq!(summary.prompt_count, Some(5));
+            assert_eq!(summary.generated_tokens, Some(14));
+            assert!(summary.passed);
+            let markdown = render_m3_resident_scorecard(Path::new("scorecard.json"), &parsed)?;
+            assert!(markdown.contains("capital_france") && markdown.contains("Paris"));
+            assert!(markdown.contains(M3_RESIDENT_SCORECARD_BASELINE_SHA256));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_command_requires_local_artifacts() -> Result<()> {
+        use clap::{Args, FromArgMatches};
+        let (resident, _) = test_m3_resident_scorecard_pair()?;
+        let parsed = test_m3_scorecard(&resident)?;
+        let command = parsed["setup_build_friction"]["measured_run_command"]
+            .as_str()
+            .context("missing measured command")?;
+        let (_, args) = command.split_once(" -- ").context("missing cargo argument separator")?;
+        assert_eq!(args.split_whitespace().next(), Some("answer-corpus"));
+        let matches = AnswerCorpusCommand::augment_args(clap::Command::new("answer-corpus"))
+            .try_get_matches_from(args.split_whitespace())?;
+        let run = AnswerCorpusCommand::from_arg_matches(&matches)?;
+        assert!(run.resident_session && run.fail_on_quality && run.tokenizer.is_some());
+        assert_eq!(run.device.as_deref(), Some(APPLE_M3_AIR_CPU_NEON));
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_rejects_edited_results() -> Result<()> {
+        use serde_json::json;
+        let (resident, _) = test_m3_resident_scorecard_pair()?;
+        let valid = test_m3_scorecard(&resident)?;
+        let path = Path::new("scorecard.json");
+        validate_mac_receipt_value(path, &valid)?;
+        for (field, value) in [
+            ("/timing/cold_full_corpus_wall_ms", json!(90_000.0)),
+            ("/timing/resident_full_corpus_wall_ms", json!(60_000.0)),
+            ("/timing/wall_time_speedup", json!(25.0)),
+            ("/timing/wall_time_improvement_pct", json!(85.0)),
+            ("/timing/resident/prefill_ms/mean", json!(1.0)),
+            ("/timing/cold", json!(null)),
+            ("/identity/fallback_used", json!(true)),
+            ("/per_case/0/answer", json!("3")),
+            ("/per_case/0/generated_token_ids", json!([19])),
+            ("/per_case/0/generated_token_ids", json!([19, 19])),
+            ("/per_case/0/generated_token_ids", json!([128009, 19])),
+            ("/per_case/0/generated_token_ids", json!(["19", 128009])),
+        ] {
+            let mut altered = valid.clone();
+            *altered.pointer_mut(field).context("missing scorecard field")? = value;
+            assert!(validate_mac_receipt_value(path, &altered).is_err(), "accepted {field}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_rejects_inconsistent_sources() -> Result<()> {
+        use serde_json::json;
+        let (resident, _) = test_m3_resident_scorecard_pair()?;
+        test_m3_scorecard(&resident)?;
+        for (field, value) in [
+            ("/backend/fallback_used", json!(true)),
+            ("/generation/mode", json!("sampling")),
+            ("/cases/0/tokenizer/authority/sha256", json!("wrong")),
+            ("/cases/0/token_ids/prompt/0", json!(1234)),
+            ("/cases/0/quality/failed_rules", json!(["timeout"])),
+            ("/cases/0/timing/model_load_ms", json!(0.0)),
+            ("/cases/1/timing/tokenizer_load_ms", json!(12.0)),
+            ("/resident_session/total_wall_ms", json!(0.5)),
+            ("/resident_session/case_generation_total_ms", json!(0.5)),
+            ("/cases/0/tokens/generated_ids/0", json!(999)),
+            ("/cases/0/timing/prefill_ms", json!(99_000.0)),
+        ] {
+            let mut altered = resident.clone();
+            *altered.pointer_mut(field).context("missing resident field")? = value;
+            assert!(test_m3_scorecard(&altered).is_err(), "accepted {field}");
+        }
+        Ok(())
     }
 
     #[test]
     fn apple_m3_resident_scorecard_accepts_exact_five_case_parity()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (resident, baseline) = test_m3_resident_scorecard_pair();
+        let (resident, baseline) = test_m3_resident_scorecard_pair()?;
 
         validate_apple_m3_bitnet_local_answer_boundary(Path::new("resident.json"), &resident)?;
         validate_m3_scorecard_pair(
@@ -32739,8 +33004,8 @@ mod tests {
     }
 
     #[test]
-    fn apple_m3_resident_scorecard_rejects_generated_token_drift() {
-        let (mut resident, baseline) = test_m3_resident_scorecard_pair();
+    fn apple_m3_resident_scorecard_rejects_generated_token_drift() -> Result<()> {
+        let (mut resident, baseline) = test_m3_resident_scorecard_pair()?;
         resident["cases"][0]["token_ids"]["generated"] = serde_json::json!([999]);
 
         let err = validate_m3_scorecard_pair(
@@ -32753,11 +33018,12 @@ mod tests {
         .to_string();
 
         assert!(err.contains("generated token IDs do not match baseline"), "got: {err}");
+        Ok(())
     }
 
     #[test]
-    fn apple_m3_resident_scorecard_rejects_load_accounting_drift() {
-        let (mut resident, _baseline) = test_m3_resident_scorecard_pair();
+    fn apple_m3_resident_scorecard_rejects_load_accounting_drift() -> Result<()> {
+        let (mut resident, _baseline) = test_m3_resident_scorecard_pair()?;
         resident["resident_session"]["model_load_count"] = serde_json::json!(2);
 
         let err =
@@ -32766,11 +33032,12 @@ mod tests {
                 .to_string();
 
         assert!(err.contains("model_load_count must be 1"), "got: {err}");
+        Ok(())
     }
 
     #[test]
-    fn apple_m3_resident_scorecard_rejects_model_identity_drift() {
-        let (mut resident, baseline) = test_m3_resident_scorecard_pair();
+    fn apple_m3_resident_scorecard_rejects_model_identity_drift() -> Result<()> {
+        let (mut resident, baseline) = test_m3_resident_scorecard_pair()?;
         resident["model"]["sha256"] = serde_json::json!("different-model");
 
         let err = validate_m3_scorecard_pair(
@@ -32783,6 +33050,7 @@ mod tests {
         .to_string();
 
         assert!(err.contains("model.sha256 does not match"), "got: {err}");
+        Ok(())
     }
 
     #[test]
