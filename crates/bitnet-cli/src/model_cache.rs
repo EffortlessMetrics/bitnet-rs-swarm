@@ -2832,7 +2832,7 @@ fn find_kaby_profile_artifact_by_digest(
         .find(|artifact| artifact.bytes == bytes && artifact.sha256.eq_ignore_ascii_case(sha256))
 }
 
-fn resolve_cache_root(cache_dir: Option<PathBuf>) -> Result<PathBuf> {
+pub(crate) fn resolve_cache_root(cache_dir: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(path) = cache_dir {
         return Ok(path);
     }

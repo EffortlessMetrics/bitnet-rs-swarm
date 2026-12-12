@@ -19,7 +19,9 @@ use std::{
 };
 
 const RTX_5070_TI_CUDA: &str = "nvidia-rtx-5070-ti-cuda";
-const APPLE_M3_AIR_CPU_NEON: &str = "apple-m3-air-cpu-neon";
+const APPLE_M3_AIR_CPU_NEON: &str = bitnet_common::apple_m3_air::CPU_NEON_BACKEND;
+/// Resident runs from this version record the prefill mode and actual forward calls.
+pub(crate) const M3_PREFILL_SCHEMA: &str = "1.1.0";
 const INTEL_A770_OPENCL: &str = "intel-a770-opencl";
 const INTEL_ARC_A770_OPENCL: &str = "intel-arc-a770-opencl";
 const A770_BITNET_MODEL_CONTRACT: &str = "docs/model-contracts/bitnet-b1.58-2b-4t-i2s.yaml";
@@ -200,10 +202,57 @@ impl AnswerCpuKernel {
     }
 }
 
+/// Prompt scheduling for a single resident M3 case. Decode always starts
+/// with the last prompt token and uses one token per forward call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResidentPrefill {
+    Sequential,
+    Batched,
+}
+
+impl ResidentPrefill {
+    pub(crate) fn batch_size(self) -> usize {
+        match self {
+            Self::Sequential => 1,
+            // The longest fixed prefix is 18 tokens. Cap the attention working
+            // set even if a longer prompt is supplied in a future corpus.
+            Self::Batched => 32,
+        }
+    }
+
+    fn populate(
+        self,
+        prompt: &[u32],
+        mut forward: impl FnMut(&[u32]) -> Result<()>,
+    ) -> Result<(u32, usize)> {
+        let (&decode, prefix) = prompt.split_last().context("empty resident BitNet prompt")?;
+        let mut calls = 0;
+        for batch in prefix.chunks(self.batch_size()) {
+            forward(batch)?;
+            calls += 1;
+        }
+        Ok((decode, calls))
+    }
+}
+
 impl AnswerCorpusCommand {
     /// Execute the answer corpus runner.
     pub async fn execute(&self, default_device: &str) -> Result<()> {
-        let corpus = AnswerCorpus::load(&self.corpus)?;
+        self.write_receipt(default_device, None)
+    }
+
+    /// The Mac run command supplies the exact corpus bytes it verified and
+    /// reserves stdout for the scorecard. Standalone answer-corpus reads the path.
+    pub(crate) fn write_receipt(
+        &self,
+        default_device: &str,
+        m3_run: Option<(ResidentPrefill, &[u8])>,
+    ) -> Result<()> {
+        let (corpus, scorecard_prefill) = match m3_run {
+            Some((mode, bytes)) => (AnswerCorpus::parse(&self.corpus, bytes)?, Some(mode)),
+            None => (AnswerCorpus::load(&self.corpus)?, None),
+        };
         let device =
             normalize_answer_corpus_device(self.device.as_deref().unwrap_or(default_device));
         if !matches!(
@@ -269,8 +318,12 @@ impl AnswerCorpusCommand {
                 &corpus.defaults,
                 &model_identity,
                 corpus.model.tokenizer_authority.as_ref(),
+                scorecard_prefill.unwrap_or(ResidentPrefill::Sequential),
             )?;
             for (case_index, case) in selected_cases.iter().enumerate() {
+                if scorecard_prefill.is_some() {
+                    eprintln!("[{}/{}] {}", case_index + 1, selected_cases.len(), case.id);
+                }
                 session.record_case_attempt();
                 let row = self.run_resident_case(
                     &mut session,
@@ -415,7 +468,7 @@ impl AnswerCorpusCommand {
             && !a770_opencl_answer_corpus;
 
         let receipt = json!({
-            "schema_version": "1.0.0",
+            "schema_version": if resident_session_summary.is_some() { M3_PREFILL_SCHEMA } else { "1.0.0" },
             "artifact_kind": artifact_kind,
             "timestamp": chrono::Utc::now().to_rfc3339(),
             "requested_backend": device.as_str(),
@@ -559,10 +612,15 @@ impl AnswerCorpusCommand {
             fs::create_dir_all(parent)?;
         }
         fs::write(&self.json_out, serde_json::to_vec_pretty(&receipt)?)?;
-        println!("answer corpus receipt written to {}", self.json_out.display());
+        if scorecard_prefill.is_none() {
+            println!("answer corpus receipt written to {}", self.json_out.display());
+        }
 
         if self.fail_on_quality && (failed > 0 || timed_out > 0) {
-            anyhow::bail!("answer corpus quality failed: {failed} failed, {timed_out} timed out");
+            anyhow::bail!(
+                "answer corpus quality failed: {failed} failed, {timed_out} timed out. See {}",
+                self.json_out.display()
+            );
         }
         Ok(())
     }
@@ -915,7 +973,7 @@ impl AnswerCorpusCommand {
             "prompt_generation_identity": Value::Null,
             "prompt_template": corpus.defaults.prompt_template,
             "prompt_prefill": {
-                "exercised": true,
+                "exercised": run_receipt["timing"]["prefill_tokens"].as_u64().is_some_and(|n| n > 0),
                 "tokens": run_receipt["timing"]["prefill_tokens"].clone(),
                 "duration_ms": run_receipt["timing"]["prefill_ms"].clone(),
             },
@@ -970,6 +1028,7 @@ impl AnswerCorpusCommand {
             "resident_session": {
                 "enabled": true,
                 "cargo_profile_family": run_receipt["resident_session"]["cargo_profile_family"].clone(),
+                "prefill_mode": run_receipt["resident_session"]["prefill_mode"].clone(),
                 "case_index": case_index,
                 "model_loaded_once": true,
                 "tokenizer_loaded_once": true,
@@ -1085,6 +1144,7 @@ fn resident_failure_row(
 }
 
 struct ResidentBitNetAnswerSession {
+    prefill: ResidentPrefill,
     model: std::sync::Arc<dyn bitnet_models::Model>,
     config: bitnet_common::BitNetConfig,
     tokenizer: std::sync::Arc<dyn bitnet_tokenizers::Tokenizer + Send + Sync>,
@@ -1106,6 +1166,7 @@ impl ResidentBitNetAnswerSession {
         defaults: &CorpusDefaults,
         expected_model: &AnswerCorpusModelIdentity,
         expected_tokenizer: Option<&CorpusTokenizerAuthority>,
+        prefill: ResidentPrefill,
     ) -> Result<Self> {
         use bitnet_models::loader::{LoadConfig, ModelLoader};
 
@@ -1114,7 +1175,20 @@ impl ResidentBitNetAnswerSession {
                 "--resident-session requires the strict deterministic BitNet corpus defaults (greedy, temperature=0, no qwen-no-think)"
             );
         }
+        if bitnet_qk256_dispatch::cuda_bitnet_backend_requested()
+            || bitnet_qk256_dispatch::a770_opencl_backend_requested()
+        {
+            anyhow::bail!("resident M3 CPU/NEON cannot use a GPU backend override");
+        }
+        // Verify the small tokenizer first. Reject either hash mismatch before
+        // asking the GGUF loader to parse or allocate the resident model.
+        let started_at = Instant::now();
+        let tokenizer_sha256 =
+            verify_resident_tokenizer_identity(expected_tokenizer, tokenizer_path)?;
+        let tokenizer_verify_ms = started_at.elapsed().as_secs_f64() * 1000.0;
         let model_load_start = Instant::now();
+        let model_sha256 = sha256_file(model_path)?;
+        verify_resident_model_identity(expected_model, model_path, &model_sha256)?;
         let loader = ModelLoader::new(bitnet_common::Device::Cpu);
         let loaded_model = loader
             .load_with_config(
@@ -1126,13 +1200,9 @@ impl ResidentBitNetAnswerSession {
             })?;
         let config = loaded_model.config().clone();
         let model: std::sync::Arc<dyn bitnet_models::Model> = std::sync::Arc::from(loaded_model);
-        let model_sha256 = sha256_file(model_path)?;
-        verify_resident_model_identity(expected_model, model_path, &model_sha256)?;
         let model_load_ms = model_load_start.elapsed().as_secs_f64() * 1000.0;
 
         let tokenizer_load_start = Instant::now();
-        let tokenizer_sha256 =
-            verify_resident_tokenizer_identity(expected_tokenizer, tokenizer_path)?;
         let tokenizer =
             bitnet_tokenizers::auto::resolve_tokenizer(model_path, tokenizer_path, true)
                 .with_context(|| {
@@ -1148,13 +1218,15 @@ impl ResidentBitNetAnswerSession {
                 tokenizer.strict
             );
         }
-        let tokenizer_load_ms = tokenizer_load_start.elapsed().as_secs_f64() * 1000.0;
+        let tokenizer_load_ms =
+            tokenizer_verify_ms + tokenizer_load_start.elapsed().as_secs_f64() * 1000.0;
         let template: bitnet_inference::TemplateType =
             defaults.prompt_template.parse().with_context(|| {
                 format!("invalid resident prompt template {}", defaults.prompt_template)
             })?;
 
         Ok(Self {
+            prefill,
             model,
             config,
             tokenizer: tokenizer.tokenizer,
@@ -1164,7 +1236,7 @@ impl ResidentBitNetAnswerSession {
             model_path: model_path.to_path_buf(),
             model_sha256,
             tokenizer_sha256,
-            started_at: model_load_start,
+            started_at,
             case_generation_total_ms: 0.0,
             cases_attempted: 0,
         })
@@ -1205,15 +1277,15 @@ impl ResidentBitNetAnswerSession {
         let mut prompt_hasher = Sha256::new();
         prompt_hasher.update(formatted_prompt.as_bytes());
         let rendered_sha256 = format!("{:x}", prompt_hasher.finalize());
-        let mut token_ids = self.tokenizer.encode(
+        let prompt_token_ids = self.tokenizer.encode(
             &formatted_prompt,
             self.template.should_add_bos(),
             self.template.parse_special(),
         )?;
-        if token_ids.is_empty() {
+        if prompt_token_ids.is_empty() {
             anyhow::bail!("resident BitNet prompt tokenization produced no tokens for {}", case.id);
         }
-        let prompt_token_ids = token_ids.clone();
+        let prefill_tokens = prompt_token_ids.len() - 1;
         let tokenize_ms = started.elapsed().as_secs_f64() * 1000.0;
         let available_new_tokens = self
             .config
@@ -1236,9 +1308,19 @@ impl ResidentBitNetAnswerSession {
         let mut cache =
             KVCache::new_with_max_seq_len(&self.config, 1, &candle_core::Device::Cpu, max_seq_len)?;
         let prefill_start = Instant::now();
-        for token in &token_ids[..token_ids.len().saturating_sub(1)] {
-            let embedding = self.model.embed(&[*token])?;
-            let _ = self.model.forward(&embedding, &mut cache as &mut dyn std::any::Any)?;
+        let (last_prompt_token, prefill_calls) =
+            self.prefill.populate(&prompt_token_ids, |batch| {
+                let embedding = self.model.embed(batch)?;
+                let _ = self.model.forward(&embedding, &mut cache as &mut dyn std::any::Any)?;
+                Ok(())
+            })?;
+        if cache.layers.is_empty()
+            || cache.layers.iter().any(|layer| layer.seq_len != prefill_tokens)
+        {
+            anyhow::bail!(
+                "resident BitNet prefill did not populate every KV layer for {}",
+                case.id
+            );
         }
         let prefill_ms = prefill_start.elapsed().as_secs_f64() * 1000.0;
         let mut sampler = SamplingStrategy::new(resident_greedy_sampling_config());
@@ -1246,17 +1328,15 @@ impl ResidentBitNetAnswerSession {
         let mut generated_ids = Vec::with_capacity(effective_max_new_tokens);
         let decode_start = Instant::now();
         let mut first_token_ms = None;
+        let mut last_token = last_prompt_token;
         for _ in 0..effective_max_new_tokens {
-            let last_token = *token_ids.last().ok_or_else(|| {
-                anyhow::anyhow!("resident BitNet generation context unexpectedly became empty")
-            })?;
             let embedding = self.model.embed(&[last_token])?;
             let hidden = self.model.forward(&embedding, &mut cache as &mut dyn std::any::Any)?;
             let last_hidden = resident_last_hidden(&hidden)?;
             let logits = self.model.logits(&last_hidden)?;
             let logits = resident_logits(&logits)?;
             let next = sampler.sample(&logits, &generated_ids)?;
-            token_ids.push(next);
+            last_token = next;
             generated_ids.push(next);
             first_token_ms.get_or_insert_with(|| started.elapsed().as_millis() as u64);
             if stop_ids.contains(&next) || self.tokenizer.eos_token_id() == Some(next) {
@@ -1320,7 +1400,8 @@ impl ResidentBitNetAnswerSession {
                 "tokenizer_load_ms": if case_index == 0 { self.tokenizer_load_ms } else { 0.0 },
                 "tokenize_ms": tokenize_ms,
                 "prefill_ms": prefill_ms,
-                "prefill_tokens": token_ids.len().saturating_sub(generated + 1),
+                "prefill_tokens": prefill_tokens,
+                "prefill_forward_calls": prefill_calls,
                 "first_token_ms": first_token_ms,
                 "decode_total_ms": decode_total_ms,
                 "total_ms": total_ms,
@@ -1339,6 +1420,7 @@ impl ResidentBitNetAnswerSession {
             "qk256_hot_path": qk256_hot_path,
             "resident_session": {
                 "cargo_profile_family": env!("BITNET_CLI_PROFILE_FAMILY"),
+                "prefill_mode": self.prefill,
                 "model_loaded_once": true,
                 "tokenizer_loaded_once": true,
                 "case_index": case_index,
@@ -1351,6 +1433,7 @@ impl ResidentBitNetAnswerSession {
         json!({
             "enabled": true,
             "cargo_profile_family": env!("BITNET_CLI_PROFILE_FAMILY"),
+            "prefill_mode": self.prefill,
             "model_load_count": 1,
             "tokenizer_load_count": 1,
             "case_count": self.cases_attempted,
@@ -1572,10 +1655,13 @@ struct AnswerCorpus {
 
 impl AnswerCorpus {
     fn load(path: &Path) -> Result<Self> {
-        let corpus: Self = serde_yaml::from_slice(
-            &fs::read(path).with_context(|| format!("failed to read {}", path.display()))?,
-        )
-        .with_context(|| format!("failed to parse {}", path.display()))?;
+        let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+        Self::parse(path, &bytes)
+    }
+
+    fn parse(path: &Path, bytes: &[u8]) -> Result<Self> {
+        let corpus: Self = serde_yaml::from_slice(bytes)
+            .with_context(|| format!("failed to parse {}", path.display()))?;
         if corpus.schema != 1 {
             anyhow::bail!("unsupported answer corpus schema {}", corpus.schema);
         }
@@ -5320,6 +5406,77 @@ cases:
             answer_corpus_backend_lane(APPLE_M3_AIR_CPU_NEON, false, "bitnet"),
             "apple_m3_air_cpu_neon"
         );
+    }
+
+    #[test]
+    fn apple_m3_resident_prefill_preserves_order_and_decode_boundary() -> Result<()> {
+        for len in [1, 2, 10, 19, 32, 33, 34, 65, 70] {
+            let ids = (0..len).collect::<Vec<u32>>();
+            let (&decode, prefix) = ids.split_last().context("missing decode token")?;
+            for mode in [ResidentPrefill::Sequential, ResidentPrefill::Batched] {
+                let mut calls = Vec::new();
+                let (observed_decode, n) = mode.populate(&ids, |batch| {
+                    calls.push(batch.to_vec());
+                    Ok(())
+                })?;
+                assert_eq!(n, calls.len());
+                let max_batch = if mode == ResidentPrefill::Sequential { 1 } else { 32 };
+                assert_eq!(n, prefix.len().div_ceil(max_batch));
+                assert!(calls.iter().all(|b| (1..=max_batch).contains(&b.len())));
+                let mut forwarded = calls.concat();
+                assert_eq!(forwarded, prefix);
+                assert_eq!(observed_decode, decode);
+                forwarded.push(observed_decode);
+                assert_eq!(forwarded, ids);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_prefill_never_replays_a_partial_cache() {
+        assert!(ResidentPrefill::Batched.populate(&[], |_| Ok(())).is_err());
+        let mut calls = 0;
+        let result = ResidentPrefill::Batched.populate(&[7; 90], |_| {
+            calls += 1;
+            anyhow::ensure!(calls != 2, "forward failed");
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn apple_m3_resident_checks_hashes_before_parsing_the_gguf() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let model = dir.path().join("ggml-model-i2_s.gguf");
+        let tokenizer = dir.path().join("tokenizer.json");
+        fs::write(&model, b"invalid GGUF")?;
+        fs::write(&tokenizer, b"{}")?;
+        let corpus = AnswerCorpus::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../ci/quality/bitnet-answer-corpus.yaml"),
+        )?;
+        let expected = AnswerCorpusModelIdentity::from_corpus(&corpus.model);
+        let mut authority =
+            corpus.model.tokenizer_authority.context("missing tokenizer authority")?;
+        let failure = |authority: &CorpusTokenizerAuthority| -> Result<String> {
+            let error = ResidentBitNetAnswerSession::load(
+                &model,
+                Some(&tokenizer),
+                &corpus.defaults,
+                &expected,
+                Some(authority),
+                ResidentPrefill::Batched,
+            )
+            .err()
+            .context("unexpectedly loaded invalid GGUF")?;
+            Ok(error.to_string())
+        };
+        assert!(failure(&authority)?.contains("tokenizer SHA-256 does not match"));
+        authority.sha256 = Some(sha256_file(&tokenizer)?);
+        assert!(failure(&authority)?.contains("model SHA-256 does not match"));
+        Ok(())
     }
 
     #[test]

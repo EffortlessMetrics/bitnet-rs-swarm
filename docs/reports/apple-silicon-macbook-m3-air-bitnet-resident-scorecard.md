@@ -1,15 +1,78 @@
 # M3 MacBook Air BitNet Resident Scorecard
 
-Use `bitnet mac m3-resident-scorecard` to check a local M3 Air CPU/NEON
-run against the committed five-case corpus (`M3MBA-038`).
+Run all five BitNet cases on an M3 MacBook Air and compare each answer
+and generated token ID with the committed CPU/NEON reference. The command
+loads the cached Microsoft 2B model and strict tokenizer once. Each prompt
+gets a fresh KV cache.
 
-## Operator path
+## Run and score in one command
 
-From the repository root on the M3 Air, use the accepted local GGUF and
-external tokenizer. Adjust the two paths if your cache lives elsewhere.
-Only the first command runs inference. The remaining commands read local
-receipts and need no model download. Stop on any error so an earlier
-receipt cannot be mistaken for a new result.
+From the repository root on the M3 Air, build the release CLI once if
+you do not already have it.
+
+```bash
+cargo build --release --locked -p bitnet-cli --no-default-features --features cpu,full-cli
+```
+
+```bash
+target/release/bitnet mac m3-resident-run
+```
+
+The command prints the checked scorecard and the path to a new directory
+under `target/m3-resident/`. It writes `answer.json`, individual case files
+in `answer-runs/`, `scorecard.json` and `scorecard.md`. Use `--json` for
+the scorecard alone on standard output. Progress goes to standard error.
+An error returns a nonzero exit code. Treat any partial run as diagnostic.
+
+The command reads local files only. It checks the M3 Air host, the
+[corpus](../../ci/quality/bitnet-answer-corpus.yaml) and the cold reference
+before inference. The cache paths appear in the manual command below.
+Override either path with `--model PATH` or `--tokenizer PATH` if needed.
+Use the original GGUF filename and matching SHA-256 values.
+The two committed text references accept Git checkouts with LF or CRLF
+line endings. Model, tokenizer and local answer digests use the exact file bytes.
+
+**What a pass means** The five answers meet their individual rules and
+match the frozen reference exactly. For example, `yes_no_water` accepts
+either a yes or a no prefix. Its recorded answer is `No. N/A`. A pass on
+this corpus shows reproducibility and cannot establish factual accuracy.
+
+### Compare prompt prefill
+
+Use a new directory for each run. The command refuses to reuse an
+existing directory, so a failed run cannot inherit an earlier scorecard.
+
+```bash
+target/release/bitnet mac m3-resident-run --prefill sequential --output-dir target/m3-resident-sequential
+target/release/bitnet mac m3-resident-run --output-dir target/m3-resident-batched
+```
+
+The default batches up to 32 prompt tokens per forward call. Both modes
+reserve the last prompt token to begin greedy decoding. Compare
+`prefill.forward_calls`, `timing.resident.prefill_ms.total`,
+`timing.resident.time_to_first_token_ms.mean` and
+`timing.resident_full_corpus_wall_ms` across the two scorecards. The
+percentage shown in each report uses the historical **cold** comparator.
+It does not measure the difference between the two prefill modes.
+
+## Review an existing run offline
+
+From the repository root, substitute the run directory printed above.
+The renderer reads receipts only and works without the model or tokenizer.
+Resident answers and scorecards with schema `1.1.0` require the prefill
+mode and forward counts. Earlier `1.0.0` receipts remain readable and
+display the mode as unrecorded. The checker rejects a new receipt with
+missing evidence even if every prefill field was removed.
+
+```bash
+target/release/bitnet mac m3-resident-scorecard --resident-receipt target/m3-resident-batched/answer.json
+target/release/bitnet mac receipts-check target/m3-bitnet-resident-scorecard.json --json
+```
+
+## Manual sequential path
+
+For the original `M3MBA-038` flow, only the first command runs inference.
+Stop on any error so an earlier receipt cannot be mistaken for a new result.
 
 ```bash
 cargo run --release --locked -p bitnet-cli --no-default-features --features cpu,full-cli -- \

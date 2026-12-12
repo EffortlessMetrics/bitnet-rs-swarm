@@ -638,6 +638,8 @@ fn mac_help_documents_operator_wrappers() {
         .args(["mac", "--help"])
         .assert()
         .success()
+        .stdout(predicate::str::contains("m3-resident-run"))
+        .stdout(predicate::str::contains("m3-resident-scorecard"))
         .stdout(predicate::str::contains("models"))
         .stdout(predicate::str::contains("status"))
         .stdout(predicate::str::contains("workload"))
@@ -653,6 +655,25 @@ fn mac_help_documents_operator_wrappers() {
         .stdout(predicate::str::contains("eval"))
         .stdout(predicate::str::contains("bitnet-proof"))
         .stdout(predicate::str::contains("receipts-check"));
+}
+
+#[cfg(feature = "full-cli")]
+#[test]
+fn apple_m3_resident_run_rejects_another_device_before_inference()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("unused");
+    bitnet()
+        .args(["mac", "m3-resident-run", "--device", "apple-m4-cpu-neon", "--json", "--output-dir"])
+        .arg(&out)
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(
+            "m3-resident-run requires --device apple-m3-air-cpu-neon",
+        ));
+    assert!(!out.exists());
+    Ok(())
 }
 
 #[test]
@@ -9510,6 +9531,40 @@ fn output_head_logits_audit_help_lists_boundary_inputs() {
         .stdout(predicate::str::contains("--json-out"));
 }
 
+#[cfg(feature = "full-cli")]
+#[test]
+fn answer_corpus_apple_m3_resident_dry_run_records_no_inference()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("dry-run.json");
+    bitnet()
+        .args([
+            "answer-corpus",
+            "--dry-run",
+            "--resident-session",
+            "--device",
+            "apple-m3-air-cpu-neon",
+            "--model",
+            "missing.gguf",
+            "--corpus",
+        ])
+        .arg(workspace_path("ci/quality/bitnet-answer-corpus.yaml"))
+        .arg("--json-out")
+        .arg(&out)
+        .assert()
+        .success();
+
+    let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(out)?)?;
+    assert_eq!(receipt["artifact_kind"], "bitnet_apple_m3_air_local_answer_corpus");
+    assert_eq!(receipt["schema_version"], "1.0.0");
+    assert_eq!(receipt["backend"]["selected_backend"], "apple-m3-air-cpu-neon");
+    assert!(receipt["resident_session"].is_null());
+    assert_eq!(receipt["quality_summary"]["not_run"], 5);
+    assert_eq!(receipt["quality_summary"]["passed"], 0);
+    assert_eq!(receipt["claim_boundary"]["backend_quality_gate_passed"], false);
+    Ok(())
+}
+
 /// `answer-corpus` can target the Apple M4 CPU/NEON local-answer lane.
 #[cfg(feature = "full-cli")]
 #[test]
@@ -9633,52 +9688,41 @@ fn answer_corpus_dry_run_accepts_rtx5070ti_cuda_lane() {
     assert_eq!(receipt["quality_summary"]["not_run"], 5);
 }
 
-/// `answer-corpus` must not treat Apple Metal as the local-answer path.
 #[cfg(feature = "full-cli")]
-#[test]
-fn answer_corpus_rejects_apple_m4_metal_lane() {
-    let corpus = workspace_path("ci/quality/apple-m4-local-answer-corpus.yaml");
-
+fn assert_answer_corpus_device_rejected(device: &str) {
     bitnet()
         .args([
             "answer-corpus",
             "--dry-run",
             "--device",
-            "apple-m4-metal",
+            device,
             "--model",
             "missing.gguf",
             "--corpus",
-            corpus.to_str().unwrap(),
         ])
+        .arg(workspace_path("ci/quality/apple-m4-local-answer-corpus.yaml"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains(
-            "only accepts --device cpu, --device apple-m4-cpu-neon, --device cuda",
-        ));
+        .stderr(predicate::str::contains("answer-corpus only accepts"))
+        .stderr(predicate::str::contains("--device cpu"))
+        .stderr(predicate::str::contains("--device apple-m4-cpu-neon"))
+        .stderr(predicate::str::contains("--device apple-m3-air-cpu-neon"))
+        .stderr(predicate::str::contains("--device cuda"))
+        .stderr(predicate::str::contains(format!("got {device}")));
+}
+
+/// `answer-corpus` must not treat Apple Metal as the local-answer path.
+#[cfg(feature = "full-cli")]
+#[test]
+fn answer_corpus_rejects_apple_m4_metal_lane() {
+    assert_answer_corpus_device_rejected("apple-m4-metal");
 }
 
 /// `answer-corpus` must not treat Apple MPSGraph as the local-answer path.
 #[cfg(feature = "full-cli")]
 #[test]
 fn answer_corpus_rejects_apple_m4_mpsgraph_lane() {
-    let corpus = workspace_path("ci/quality/apple-m4-local-answer-corpus.yaml");
-
-    bitnet()
-        .args([
-            "answer-corpus",
-            "--dry-run",
-            "--device",
-            "apple-m4-mpsgraph",
-            "--model",
-            "missing.gguf",
-            "--corpus",
-            corpus.to_str().unwrap(),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "only accepts --device cpu, --device apple-m4-cpu-neon, --device cuda",
-        ));
+    assert_answer_corpus_device_rejected("apple-m4-mpsgraph");
 }
 
 /// `ask --help` exposes the user-answer surface.
