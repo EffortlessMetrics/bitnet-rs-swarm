@@ -1,4 +1,6 @@
-//! Mac-oriented operator wrappers for the supported Apple M4 SLM path.
+//! Mac operator commands for exact Apple hardware and model profiles.
+
+mod m3_resident;
 
 use anyhow::{Context, Result, anyhow};
 use bitnet_common::apple_m3_air;
@@ -94,12 +96,13 @@ const M3_PREFILL_COMPARATOR: &str =
     "per-case timing.prefill_ms and timing.first_token_ms against this resident receipt";
 // Keep receipts-check usable away from the checkout. The round-trip test below
 // verifies this compact projection against the SHA-bound cold receipt.
-const M3_SCORECARD_CASES: [(&str, &str, &[u32]); 5] = [
-    ("math_2_plus_2", "4", &[19, 128009]),
-    ("capital_france", "Paris", &[60704, 128009]),
-    ("repeat_colors", "red blue green", &[1171, 6437, 6307, 128009]),
-    ("say_ok", "OK", &[4012, 128009]),
-    ("yes_no_water", "No. N/A", &[2822, 13, 452, 10576]),
+// Case ID, answer, generated IDs, prompt tokens before the decode seed.
+const M3_SCORECARD_CASES: [(&str, &str, &[u32], usize); 5] = [
+    ("math_2_plus_2", "4", &[19, 128009], 18),
+    ("capital_france", "Paris", &[60704, 128009], 17),
+    ("repeat_colors", "red blue green", &[1171, 6437, 6307, 128009], 11),
+    ("say_ok", "OK", &[4012, 128009], 9),
+    ("yes_no_water", "No. N/A", &[2822, 13, 452, 10576], 14),
 ];
 const M3_RESIDENT_RUN_COMMAND: &str = concat!(
     "cargo run --release --locked -p bitnet-cli --no-default-features --features cpu,full-cli -- ",
@@ -619,7 +622,7 @@ struct MacLongContextCase {
     scoring: MacRobustnessScoring,
 }
 
-/// Run Apple M4 local operator flows with strict receipts.
+/// Run local Mac operator flows with strict receipts.
 #[derive(Debug, Args)]
 pub struct MacCommand {
     #[command(subcommand)]
@@ -628,6 +631,9 @@ pub struct MacCommand {
 
 #[derive(Debug, Subcommand)]
 enum MacAction {
+    /// Run and score the five M3 Air BitNet cases locally with cached files. Never downloads.
+    M3ResidentRun(m3_resident::Run),
+
     /// Render a validated, local-only M3 BitNet resident-corpus scorecard.
     M3ResidentScorecard {
         /// Measured five-case resident answer-corpus receipt. This command never runs a model.
@@ -1698,6 +1704,7 @@ impl MacCommand {
 
     pub async fn execute(self, explicit_device_label: Option<&str>) -> Result<()> {
         match self.action {
+            MacAction::M3ResidentRun(run) => run.execute(explicit_device_label),
             MacAction::M3ResidentScorecard { resident_receipt, json_out, markdown_out, json } => {
                 run_m3_resident_scorecard(&resident_receipt, &json_out, &markdown_out, json)
             }
@@ -18626,21 +18633,11 @@ fn run_m3_resident_scorecard(
     markdown_out: &Path,
     json: bool,
 ) -> Result<()> {
-    let resident_bytes = std::fs::read(resident_path)
-        .with_context(|| format!("failed to read {}", resident_path.display()))?;
     let baseline_path = Path::new(M3_RESIDENT_SCORECARD_BASELINE);
     let baseline_bytes = std::fs::read(baseline_path)
         .with_context(|| format!("failed to read {}", baseline_path.display()))?;
-    let scorecard = build_m3_resident_scorecard(resident_path, &resident_bytes, &baseline_bytes)?;
-    validate_m3_resident_scorecard_receipt(json_out, &scorecard)?;
-    let markdown = render_m3_resident_scorecard(json_out, &scorecard)?;
-    write_json_receipt(json_out, &scorecard)?;
-    if let Some(parent) = markdown_out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    std::fs::write(markdown_out, markdown)
-        .with_context(|| format!("failed to write {}", markdown_out.display()))?;
+    let (scorecard, _) =
+        write_m3_resident_scorecard(resident_path, &baseline_bytes, json_out, markdown_out)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&scorecard)?);
     } else {
@@ -18650,6 +18647,27 @@ fn run_m3_resident_scorecard(
         println!("Next target: prompt_prefill_latency");
     }
     Ok(())
+}
+
+fn write_m3_resident_scorecard(
+    resident_path: &Path,
+    baseline_bytes: &[u8],
+    json_out: &Path,
+    markdown_out: &Path,
+) -> Result<(serde_json::Value, String)> {
+    let resident_bytes = std::fs::read(resident_path)
+        .with_context(|| format!("failed to read {}", resident_path.display()))?;
+    let scorecard = build_m3_resident_scorecard(resident_path, &resident_bytes, baseline_bytes)?;
+    validate_m3_resident_scorecard_receipt(json_out, &scorecard)?;
+    let markdown = render_m3_resident_scorecard(json_out, &scorecard)?;
+    if let Some(parent) = markdown_out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    std::fs::write(markdown_out, &markdown)
+        .with_context(|| format!("failed to write {}", markdown_out.display()))?;
+    write_json_receipt(json_out, &scorecard)?;
+    Ok((scorecard, markdown))
 }
 
 fn m3_wall_comparison(resident_wall_ms: f64) -> (f64, f64) {
@@ -18714,7 +18732,7 @@ fn build_m3_resident_scorecard(
             })
         })
         .collect::<Vec<_>>();
-    let scorecard = serde_json::json!({
+    let mut scorecard = serde_json::json!({
         "schema_version": "1.0.0",
         "artifact_kind": "bitnet_apple_m3_air_resident_scorecard",
         "status": "passed",
@@ -18792,6 +18810,10 @@ fn build_m3_resident_scorecard(
             "serve": false,
         },
     });
+    if let Some(prefill) = m3_resident::observed_prefill(&resident, resident_cases)? {
+        scorecard["setup_build_friction"]["measured_run_command"] = prefill.command().into();
+        scorecard["prefill"] = serde_json::to_value(prefill)?;
+    }
     Ok(scorecard)
 }
 
@@ -19020,7 +19042,7 @@ fn validate_m3_resident_scorecard_receipt(
         )?;
     }
     m3_scorecard_profile(path, receipt)?;
-    require_non_empty_string_at(path, receipt, &["setup_build_friction", "measured_run_command"])?;
+    m3_resident::validate_prefill(receipt)?;
     require_bool_at(path, receipt, &["memory", "available"], false)?;
     if receipt["memory"].get("bytes") != Some(&serde_json::Value::Null) {
         anyhow::bail!("{} memory.bytes must be null when unavailable", path.display());
@@ -19087,7 +19109,7 @@ fn validate_m3_resident_scorecard_receipt(
         anyhow::bail!("{} scorecard must contain exactly five per_case rows", path.display());
     }
     let mut generated_tokens = 0;
-    for (case, (id, answer, expected_ids)) in per_case.iter().zip(M3_SCORECARD_CASES) {
+    for (case, (id, answer, expected_ids, _)) in per_case.iter().zip(M3_SCORECARD_CASES) {
         require_exact_string_at(path, case, &["id"], id)?;
         require_exact_string_at(path, case, &["answer"], answer)?;
         require_bool_at(path, case, &["answer_text_parity"], true)?;
@@ -19268,6 +19290,7 @@ fn render_m3_resident_scorecard(path: &Path, scorecard: &serde_json::Value) -> R
     } else {
         "The resident receipt does not record the producer's build profile."
     };
+    let prefill = m3_resident::prefill_description(scorecard)?;
     let wall_change = if improvement > 0.0 {
         format!("{improvement:.1}% less wall time")
     } else if improvement < 0.0 {
@@ -19281,6 +19304,7 @@ fn render_m3_resident_scorecard(path: &Path, scorecard: &serde_json::Value) -> R
 **Passed** on the exact M3 MacBook Air CPU/NEON profile. All five answer gates passed.
 Answers and generated token IDs match the cold baseline. Each case used a fresh KV cache.
 The resident session loaded the model and tokenizer once each with `fallback=false`.
+{prefill}
 
 | Metric | Committed cold baseline | Measured resident run |
 | --- | ---: | ---: |
@@ -28197,6 +28221,7 @@ fn validate_apple_m3_bitnet_local_answer_boundary(
         let cases = receipt["cases"].as_array().ok_or_else(|| {
             anyhow!("{} M3 resident-session receipt cases must be an array", path.display())
         })?;
+        m3_resident::observed_prefill(receipt, cases)?;
         for (index, case) in cases.iter().enumerate() {
             require_bool_at(path, case, &["resident_session", "enabled"], true)?;
             require_u64_exact(path, case, &["resident_session", "case_index"], index as u64)?;
@@ -32974,7 +32999,8 @@ mod tests {
         "../../../ci/hardware/apple-silicon-macbook/2026-05-12/m3-air/microsoft-2b-bitnet-local-answer.json"
     );
 
-    fn test_m3_resident_scorecard_pair() -> Result<(serde_json::Value, serde_json::Value)> {
+    pub(super) fn test_m3_resident_scorecard_pair() -> Result<(serde_json::Value, serde_json::Value)>
+    {
         let baseline: serde_json::Value = serde_json::from_slice(M3_COLD_RECEIPT)?;
         let mut resident = baseline.clone();
         resident["resident_session"] = serde_json::json!({
@@ -33022,7 +33048,7 @@ mod tests {
         Ok((resident, baseline))
     }
 
-    fn test_m3_scorecard(resident: &serde_json::Value) -> Result<serde_json::Value> {
+    pub(super) fn test_m3_scorecard(resident: &serde_json::Value) -> Result<serde_json::Value> {
         build_m3_resident_scorecard(
             Path::new("resident.json"),
             &serde_json::to_vec(resident)?,
