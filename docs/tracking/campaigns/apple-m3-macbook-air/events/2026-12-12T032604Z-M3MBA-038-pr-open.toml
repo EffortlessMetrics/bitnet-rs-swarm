@@ -1,0 +1,17 @@
+timestamp = "2026-12-12T03:26:04Z"
+campaign = "apple-m3-macbook-air"
+item = "M3MBA-038"
+event = "pr_open"
+actor = "codex"
+branch = "codex/apple-m3-macbook-air/M3MBA-038-resident-proof"
+pr = 1956
+head_sha = "24a1cc2511f9cb9d717ade29fa0a1e50eb6f7d10"
+summary = "Opened #1956 to finish the proof command and receipt validation for the M3 resident scorecard introduced in #1747."
+artifacts = [
+  "https://github.com/EffortlessMetrics/bitnet-rs-swarm/pull/1747",
+  "https://github.com/EffortlessMetrics/bitnet-rs-swarm/pull/1956",
+]
+notes = [
+  "The command on main omitted both local artifact paths. With explicit paths the M3 run matched all five cold answers and all 14 generated IDs.",
+  "The original checker accepted altered timing and token evidence. Recheck the same inputs and the local release run before closing the item.",
+]

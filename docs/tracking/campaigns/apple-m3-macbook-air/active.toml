@@ -1725,8 +1725,10 @@ must_not_claim = [
 
 [[work_item]]
 id = "M3MBA-038"
-status = "ready"
-branch = "codex/apple-m3-macbook-air/M3MBA-038-resident-scorecard"
+status = "pr_open"
+branch = "codex/apple-m3-macbook-air/M3MBA-038-resident-proof"
+pr = 1956
+head_sha = "24a1cc2511f9cb9d717ade29fa0a1e50eb6f7d10"
 stackable = false
 review_mode = "codex_premerge"
 merge_policy = "automerge_when_green"
