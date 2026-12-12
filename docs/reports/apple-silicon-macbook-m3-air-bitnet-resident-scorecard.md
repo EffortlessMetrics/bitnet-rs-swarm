@@ -70,8 +70,12 @@ memory as unavailable because the answer-corpus receipt omits it.
 
 ## Friction and next target
 
-The measured run needs a release build and cached artifacts. Setup and
-build durations are unmeasured in the source receipts.
+Use a release build and cached artifacts for a fresh run. The resident
+producer records its Cargo profile family for the session and each case.
+The scorecard rejects debug builds and inconsistent profile records. For
+older receipts that omit all profile fields, the scorecard marks the profile
+as unrecorded. The suggested run command uses the standard cache paths.
+Setup and build durations remain unmeasured.
 
 The next target is **prompt prefill latency**. Resident prefill took 42.766 s,
 or 81.8% of measured case-generation time, while steady decode barely changed.

@@ -969,6 +969,7 @@ impl AnswerCorpusCommand {
             "model": run_receipt["model"].clone(),
             "resident_session": {
                 "enabled": true,
+                "cargo_profile_family": run_receipt["resident_session"]["cargo_profile_family"].clone(),
                 "case_index": case_index,
                 "model_loaded_once": true,
                 "tokenizer_loaded_once": true,
@@ -1337,6 +1338,7 @@ impl ResidentBitNetAnswerSession {
             },
             "qk256_hot_path": qk256_hot_path,
             "resident_session": {
+                "cargo_profile_family": env!("BITNET_CLI_PROFILE_FAMILY"),
                 "model_loaded_once": true,
                 "tokenizer_loaded_once": true,
                 "case_index": case_index,
@@ -1348,6 +1350,7 @@ impl ResidentBitNetAnswerSession {
     fn summary(&self) -> Value {
         json!({
             "enabled": true,
+            "cargo_profile_family": env!("BITNET_CLI_PROFILE_FAMILY"),
             "model_load_count": 1,
             "tokenizer_load_count": 1,
             "case_count": self.cases_attempted,
