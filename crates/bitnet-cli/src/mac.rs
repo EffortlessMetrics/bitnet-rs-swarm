@@ -1,4 +1,6 @@
-//! Mac-oriented operator wrappers for the supported Apple M4 SLM path.
+//! Mac operator commands for exact Apple hardware and model profiles.
+
+mod m3_resident;
 
 use anyhow::{Context, Result, anyhow};
 use bitnet_common::apple_m3_air;
@@ -80,6 +82,36 @@ const MAC_SERVE_CONTEXT_GUARDRAIL_ERROR_PREFIX: &str =
 const MAC_SERVE_CONTEXT_GUARDRAIL_RECEIPT_MARKER: &str = "; receipt written to ";
 const MAC_BITNET_PROOF_DEFAULT_RECEIPT: &str =
     "target/apple-m4-continuity/mac-bitnet-proof-preflight.json";
+const M3_RESIDENT_SCORECARD_BASELINE: &str =
+    "ci/hardware/apple-silicon-macbook/2026-05-12/m3-air/microsoft-2b-bitnet-local-answer.json";
+const M3_RESIDENT_SCORECARD_BASELINE_SHA256: &str =
+    "7787e2d2db3226291093617bde0b93a0f7f2ce3f6383a8e81353f80fcac8101e";
+const M3_RESIDENT_SCORECARD_REPORT: &str =
+    "docs/reports/apple-silicon-macbook-m3-air-bitnet-resident-answer-corpus.md";
+const M3_RESIDENT_SCORECARD_DEFAULT_RECEIPT: &str = "target/m3-bitnet-resident-scorecard.json";
+const M3_RESIDENT_SCORECARD_DEFAULT_MARKDOWN: &str = "target/m3-bitnet-resident-scorecard.md";
+const M3_COLD_BASELINE_WALL_MS: f64 = 82_901.0;
+const M3_UNRECORDED_PROFILE: &str = "not_recorded_by_source_receipts";
+const M3_PREFILL_COMPARATOR: &str =
+    "per-case timing.prefill_ms and timing.first_token_ms against this resident receipt";
+// Keep receipts-check usable away from the checkout. The round-trip test below
+// verifies this compact projection against the SHA-bound cold receipt.
+// Case ID, answer, generated IDs, prompt tokens before the decode seed.
+const M3_SCORECARD_CASES: [(&str, &str, &[u32], usize); 5] = [
+    ("math_2_plus_2", "4", &[19, 128009], 18),
+    ("capital_france", "Paris", &[60704, 128009], 17),
+    ("repeat_colors", "red blue green", &[1171, 6437, 6307, 128009], 11),
+    ("say_ok", "OK", &[4012, 128009], 9),
+    ("yes_no_water", "No. N/A", &[2822, 13, 452, 10576], 14),
+];
+const M3_RESIDENT_RUN_COMMAND: &str = concat!(
+    "cargo run --release --locked -p bitnet-cli --no-default-features --features cpu,full-cli -- ",
+    "answer-corpus --device apple-m3-air-cpu-neon ",
+    "--model ~/Library/Caches/bitnet-rs/models/microsoft-bitnet-2b-i2s/ggml-model-i2_s.gguf ",
+    "--tokenizer ~/Library/Caches/bitnet-rs/tokenizers/microsoft-bitnet-2b/",
+    "04c3b9ad9361b824064a1f25ea60a8be9599b127/tokenizer.json ",
+    "--resident-session --fail-on-quality --json-out target/m3-bitnet-resident-answer.json",
+);
 const MAC_VALIDATE_DEFAULT_RECEIPT: &str = "target/apple-m4-productization/mac-validate.json";
 const MAC_BENCHMARK_DEFAULT_RECEIPT: &str = "target/apple-m4-slm-eval-v2/mac-benchmark.json";
 const MAC_BENCHMARK_PREFLIGHT_DEFAULT_RECEIPT: &str =
@@ -106,6 +138,8 @@ const BITNET_M4_EXPECTED_TOKENIZER_SHA256: &str =
     "e134af98b985517b4f068e3755ae90d4e9cd2d45d328325dc503f1c6b2d06cc7";
 const BITNET_M4_PROMPT_TEMPLATE: &str = "bitnetcpp-answer";
 const BITNET_M4_MODEL_ID: &str = "microsoft-bitnet-b1.58-2B-4T-i2s";
+const BITNET_APPLE_M3_AIR_MAC_ASK_ARTIFACT_KIND: &str = "bitnet_apple_m3_air_mac_ask";
+const APPLE_M3_AIR_BENCHMARK_CALIBRATION_ARTIFACT_KIND: &str = "apple_m3_air_benchmark_calibration";
 const BITNET_M4_DEFAULT_TOKENIZER_PATH: &str = "models/microsoft-bitnet-b1.58-2B-4T/tokenizer.json";
 const BITNET_M4_EVAL_CORPUS_NAMES: &[&str] = &[
     "apple-m4-bitnet-eval-seeded-corpus",
@@ -588,7 +622,7 @@ struct MacLongContextCase {
     scoring: MacRobustnessScoring,
 }
 
-/// Run Apple M4 local operator flows with strict receipts.
+/// Run local Mac operator flows with strict receipts.
 #[derive(Debug, Args)]
 pub struct MacCommand {
     #[command(subcommand)]
@@ -597,6 +631,28 @@ pub struct MacCommand {
 
 #[derive(Debug, Subcommand)]
 enum MacAction {
+    /// Run and score the five M3 Air BitNet cases locally with cached files. Never downloads.
+    M3ResidentRun(m3_resident::Run),
+
+    /// Render a validated, local-only M3 BitNet resident-corpus scorecard.
+    M3ResidentScorecard {
+        /// Measured five-case resident answer-corpus receipt. This command never runs a model.
+        #[arg(long = "resident-receipt", value_name = "PATH")]
+        resident_receipt: PathBuf,
+
+        /// Output strict scorecard receipt.
+        #[arg(long, value_name = "PATH", default_value = M3_RESIDENT_SCORECARD_DEFAULT_RECEIPT)]
+        json_out: PathBuf,
+
+        /// Output compact human-readable scorecard.
+        #[arg(long, value_name = "PATH", default_value = M3_RESIDENT_SCORECARD_DEFAULT_MARKDOWN)]
+        markdown_out: PathBuf,
+
+        /// Emit JSON to stdout after writing both outputs.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+
     /// List Apple M4 model states, cache status, and selection guidance.
     Models {
         /// Override model cache root. Defaults to ~/.cache/bitnet-rs/models.
@@ -1648,6 +1704,10 @@ impl MacCommand {
 
     pub async fn execute(self, explicit_device_label: Option<&str>) -> Result<()> {
         match self.action {
+            MacAction::M3ResidentRun(run) => run.execute(explicit_device_label),
+            MacAction::M3ResidentScorecard { resident_receipt, json_out, markdown_out, json } => {
+                run_m3_resident_scorecard(&resident_receipt, &json_out, &markdown_out, json)
+            }
             MacAction::Models { cache_dir, json } => {
                 ensure_supported_mac_device(explicit_device_label, "mac models")?;
                 model_cache::list_apple_m4_models(cache_dir, json)
@@ -1718,9 +1778,11 @@ impl MacCommand {
                 trace,
                 quiet,
             } => {
-                ensure_supported_mac_device(explicit_device_label, "mac ask")?;
+                ensure_supported_mac_ask_device(explicit_device_label)?;
                 let question = resolve_mac_question(question, question_flag)?;
+                let requested_backend = explicit_device_label.unwrap_or(APPLE_M4_CPU_NEON);
                 run_ask(
+                    requested_backend,
                     &model_id,
                     cache_dir,
                     model_path,
@@ -2362,6 +2424,7 @@ async fn run_mac_long_context_eval(request: MacEvalRun) -> Result<()> {
             dump_logit_steps: None,
             logits_topk: 10,
             cpu_kernel: None,
+            resident_session: false,
             case_ids: Vec::new(),
         };
         command.execute(APPLE_M4_CPU_NEON).await?;
@@ -3158,7 +3221,9 @@ fn apple_m4_inference_status_receipt(
     let rows = catalog["rows"].as_array().cloned().unwrap_or_default();
     let dense_rows = rows
         .iter()
-        .filter(|row| matches!(row["state"].as_str(), Some("default" | "supported")))
+        .filter(|row| {
+            matches!(row["state"].as_str(), Some("default" | "supported" | "supported-non-default"))
+        })
         .cloned()
         .collect::<Vec<_>>();
     let dense_ready =
@@ -3445,7 +3510,7 @@ fn apple_m4_route_state_matrix_json() -> serde_json::Value {
             "model_family": "all",
             "surface": "full_metal",
             "state": "unsupported",
-            "operator_class": "unsupported",
+            "operator_class": "diagnostic",
             "command": "do not use apple-m4-metal as a full inference route",
             "gate": "future phase-scoped Metal receipt required",
             "evidence_items": [],
@@ -3470,12 +3535,20 @@ fn apple_m4_route_state_matrix_json() -> serde_json::Value {
         "artifact_kind": "apple_m4_route_state_matrix",
         "model_free": true,
         "live_model_run": false,
+        "model_download": false,
         "generic_pr_ci_safe": true,
         "state_contract": {
             "enabled": "The route may run when its cache and gate preconditions pass.",
             "disabled_without_ready_gate": "The route exists but must fail closed unless a ready gate receipt is supplied.",
             "batch_only": "The route is valid but should be treated as slow or unattended based on recorded evidence.",
             "unsupported": "No accepted M4 Mac mini appliance receipt supports this route or claim."
+        },
+        "operator_class_contract": {
+            "interactive": "Bounded short local use is expected to be usable on the recorded identity.",
+            "advisory": "Usable local evidence exists, but operators must inspect receipts and limits.",
+            "batch": "Valid exact-profile work should be queued or unattended rather than promised as interactive.",
+            "diagnostic": "Proof or incomplete-history evidence is useful for diagnosis but is not a supported user route.",
+            "unsupported": "Do not route users or make a support claim."
         },
         "required_surfaces": ["ask", "chat", "warm_session", "serve", "streaming", "long_context", "full_metal", "qk256_neural_engine_mpsgraph_macbook_broad_apple_silicon"],
         "rows": rows,
@@ -3983,7 +4056,9 @@ fn apple_m4_operator_evidence_receipt(
     let rows = catalog["rows"].as_array().cloned().unwrap_or_default();
     let dense_rows = rows
         .iter()
-        .filter(|row| matches!(row["state"].as_str(), Some("default" | "supported")))
+        .filter(|row| {
+            matches!(row["state"].as_str(), Some("default" | "supported" | "supported-non-default"))
+        })
         .cloned()
         .collect::<Vec<_>>();
     let dense_ready =
@@ -4770,6 +4845,7 @@ fn collect_matching_reports(root: &Path, segment: &str, filename: &str, out: &mu
         if path.is_dir() {
             collect_matching_reports(&path, segment, filename, out);
         } else if path.file_name().and_then(|name| name.to_str()) == Some(filename)
+            && !path.components().any(|component| component.as_os_str() == "summary-runs")
             && path.components().any(|component| component.as_os_str() == segment)
         {
             out.push(path);
@@ -6307,6 +6383,9 @@ fn apple_m4_regression_dashboard_receipt(
             "matching_requires_same_artifact_kind": true,
             "matching_requires_same_backend": true,
             "matching_requires_fallback_false": true,
+            "variance_stats_exposed": true,
+            "operator_classes": ["interactive", "advisory", "batch", "diagnostic", "unsupported"],
+            "threshold_policy": "timing and memory drift are advisory by default; identity, timeout, fallback, and claim-boundary failures are hard blockers",
         },
         "families": families,
         "claim_boundary": {
@@ -6375,6 +6454,8 @@ fn apple_m4_regression_dashboard_family_json(family: &serde_json::Value) -> serd
         let baseline_path = baseline["path"].as_str().unwrap_or(latest_path);
         let (operator_status, operator_status_reason) =
             apple_m4_dashboard_group_operator_status(report_count, &latest, comparison_status);
+        let (operator_class, operator_class_reason) =
+            apple_m4_dashboard_operator_class(evidence_family, &latest, comparison_status);
         dashboard_groups.push(serde_json::json!({
             "group_key": group_key,
             "evidence_family": evidence_family,
@@ -6389,6 +6470,8 @@ fn apple_m4_regression_dashboard_family_json(family: &serde_json::Value) -> serd
             "comparison_status": comparison_status,
             "operator_status": operator_status,
             "operator_status_reason": operator_status_reason,
+            "operator_class": operator_class,
+            "operator_class_reason": operator_class_reason,
             "latest_report": latest_path,
             "baseline_report": if report_count > 1 { serde_json::Value::String(baseline_path.to_string()) } else { serde_json::Value::Null },
             "regression_command": format!("bitnet mac regression {latest_path} --baseline {baseline_path}"),
@@ -6531,6 +6614,67 @@ fn apple_m4_dashboard_group_operator_status(
     )
 }
 
+fn apple_m4_dashboard_operator_class(
+    evidence_family: &str,
+    latest: &serde_json::Value,
+    comparison_status: &str,
+) -> (&'static str, String) {
+    if latest["artifact_kind"].as_str() == Some("apple_m4_benchmark_variance_v1")
+        && latest["metrics"]["variance"]["comparison_readiness"]["can_compare_timing"].as_bool()
+            == Some(false)
+    {
+        return (
+            "diagnostic",
+            "variance evidence contains timeout or identity blockers; inspect it before using timing claims."
+                .to_string(),
+        );
+    }
+    if evidence_family == "bitnet" {
+        return (
+            "batch",
+            if comparison_status == "insufficient_history" {
+                "BitNet ask and warm evidence remains exact-profile batch evidence; trend history is incomplete."
+                    .to_string()
+            } else {
+                "BitNet ask and warm evidence remains exact-profile, repair-first batch evidence."
+                    .to_string()
+            },
+        );
+    }
+    if comparison_status == "insufficient_history" {
+        return (
+            "diagnostic",
+            "matching-history evidence is incomplete; collect another exact-identity report before interpreting drift."
+                .to_string(),
+        );
+    }
+    match evidence_family {
+        "dense_slm" => {
+            let model_id = latest["identity"]["model_id"].as_str().unwrap_or_default();
+            if model_id.contains("1.5b") {
+                (
+                    "advisory",
+                    "larger dense model remains receipt-reviewed for local use.".to_string(),
+                )
+            } else {
+                (
+                    "interactive",
+                    "supported dense 0.5B route has bounded local evidence.".to_string(),
+                )
+            }
+        }
+        "bitnet" => (
+            "batch",
+            "BitNet ask and warm evidence remains exact-profile, repair-first batch evidence."
+                .to_string(),
+        ),
+        _ => (
+            "unsupported",
+            "the evidence family is outside the supported M4 operator envelope.".to_string(),
+        ),
+    }
+}
+
 fn apple_m4_dashboard_group_key(family_id: &str, identity: &serde_json::Value) -> String {
     format!(
         "{}::{}::{}::{}::{}",
@@ -6637,7 +6781,103 @@ fn apple_m4_dashboard_metrics_json(receipt: &serde_json::Value) -> serde_json::V
                 .or_else(|| receipt["metrics"]["memory"]["memory_drift_mb_p50"]["p50"].as_f64())
                 .or_else(|| receipt["stability"]["memory_drift_mb"].as_f64()),
         },
+        "variance": apple_m4_dashboard_variance_json(receipt),
     })
+}
+
+fn apple_m4_dashboard_variance_json(receipt: &serde_json::Value) -> serde_json::Value {
+    let is_bitnet_variance = receipt["artifact_kind"].as_str()
+        == Some("bitnet_apple_m4_benchmark_v1")
+        && receipt["repeat"].is_object();
+    if is_bitnet_variance {
+        return serde_json::json!({
+            "repeat": receipt["repeat"].clone(),
+            "variance_band": {
+                "advisory_vs_failure": "timing and memory drift are advisory unless a later lane opts into fail-on-drift",
+                "default_action": "advisory",
+                "fail_on_drift_requires_explicit_opt_in": true,
+            },
+            "outlier_handling": {
+                "method": "retain_all_raw_samples",
+                "filtering": "none",
+                "review_signal": "p99_vs_p50_and_min_max",
+                "source": "legacy BitNet child path summaries",
+            },
+            "comparison_readiness": {
+                "status": "insufficient_history",
+                "can_compare_timing": false,
+                "reason": "one committed aggregate receipt is available for this exact BitNet identity",
+            },
+            "metrics": {
+                "speed": receipt["speed"].clone(),
+                "memory": receipt["memory"].clone(),
+            },
+            "paths": receipt["paths"].clone(),
+        });
+    }
+    let mut metrics = receipt["metrics"].clone();
+    apple_m4_dashboard_enrich_variance_stats(&mut metrics);
+    let mut variance_band = receipt["variance_band"].clone();
+    if variance_band["thresholds"].is_null() {
+        variance_band["thresholds"] = apple_m4_dashboard_thresholds_json();
+    }
+    let mut outlier_handling = receipt["outlier_handling"].clone();
+    if outlier_handling["method"].as_str() == Some("none") {
+        outlier_handling["method"] = serde_json::json!("retain_all_raw_samples");
+        outlier_handling["filtering"] = serde_json::json!("none");
+        outlier_handling["review_signal"] = serde_json::json!("p99_vs_p50_and_min_max");
+        outlier_handling["reason"] = serde_json::json!(
+            "legacy receipt samples are retained; the dashboard applies the current no-filter review policy"
+        );
+    }
+    serde_json::json!({
+        "repeat": receipt["repeat"].clone(),
+        "variance_band": variance_band,
+        "outlier_handling": outlier_handling,
+        "comparison_readiness": receipt["comparison_readiness"].clone(),
+        "metrics": metrics,
+        "paths": receipt["paths"].clone(),
+    })
+}
+
+fn apple_m4_dashboard_thresholds_json() -> serde_json::Value {
+    serde_json::json!({
+        "timing_advisory_percent": 15.0,
+        "peak_memory_advisory_percent": 10.0,
+        "memory_drift_advisory_percent": 15.0,
+        "hard_failure_conditions": [
+            "identity_mismatch",
+            "timeout_or_not_run",
+            "fallback_used",
+            "required_receipt_field_missing",
+            "claim_boundary_violation"
+        ],
+        "default_action": "advisory",
+        "fail_on_drift_requires_explicit_opt_in": true
+    })
+}
+
+fn apple_m4_dashboard_enrich_variance_stats(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                apple_m4_dashboard_enrich_variance_stats(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            if let Some(samples) = object.get("samples").and_then(serde_json::Value::as_array) {
+                let samples =
+                    samples.iter().filter_map(serde_json::Value::as_f64).collect::<Vec<_>>();
+                let stats = benchmark_stats(&samples);
+                object.entry("stddev").or_insert_with(|| optional_f64_json(stats.stddev));
+                object.entry("cv_pct").or_insert_with(|| optional_f64_json(stats.cv_pct));
+            }
+            for value in object.values_mut() {
+                apple_m4_dashboard_enrich_variance_stats(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn apple_m4_regression_dashboard_markdown(receipt: &serde_json::Value) -> String {
@@ -7486,6 +7726,18 @@ fn ensure_supported_mac_device(explicit_device_label: Option<&str>, command: &st
     )
 }
 
+fn ensure_supported_mac_ask_device(explicit_device_label: Option<&str>) -> Result<()> {
+    let Some(label) = explicit_device_label else {
+        return Ok(());
+    };
+    match label {
+        APPLE_M4_CPU_NEON | APPLE_M3_AIR_CPU_NEON => Ok(()),
+        _ => anyhow::bail!(
+            "mac ask routes supported local answers through --device {APPLE_M4_CPU_NEON} or --device {APPLE_M3_AIR_CPU_NEON}; requested --device {label}. Full Apple Metal, MPSGraph inference, Neural Engine execution, and hidden CPU fallback are not supported by this wrapper."
+        ),
+    }
+}
+
 fn ensure_supported_mac_validate_device(
     explicit_device_label: Option<&str>,
 ) -> Result<&'static str> {
@@ -7507,12 +7759,13 @@ fn ensure_supported_mac_benchmark_device(
     let Some(label) = explicit_device_label else {
         return Ok(APPLE_M4_CPU_NEON);
     };
-    if label == APPLE_M4_CPU_NEON {
-        return Ok(APPLE_M4_CPU_NEON);
+    match label {
+        APPLE_M4_CPU_NEON => Ok(APPLE_M4_CPU_NEON),
+        APPLE_M3_AIR_CPU_NEON => Ok(APPLE_M3_AIR_CPU_NEON),
+        _ => anyhow::bail!(
+            "mac benchmark routes supported dense SLM benchmarks through --device {APPLE_M4_CPU_NEON} or --device {APPLE_M3_AIR_CPU_NEON}; requested --device {label}. Full Apple Metal, MPSGraph inference, Neural Engine execution, and hidden CPU fallback are not supported by this benchmark wrapper."
+        ),
     }
-    anyhow::bail!(
-        "mac benchmark routes the dense SLM benchmark path through --device {APPLE_M4_CPU_NEON}; requested --device {label}. Full apple-m4-metal inference, MPSGraph inference, Neural Engine execution, and hidden CPU fallback are not supported by this benchmark wrapper."
-    )
 }
 
 fn ensure_supported_mac_serve_device(explicit_device_label: Option<&str>) -> Result<()> {
@@ -7986,6 +8239,7 @@ fn run_check(model_id: &str, cache_dir: Option<PathBuf>, json: bool) -> Result<(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_ask(
+    requested_backend: &str,
     model_id: &str,
     cache_dir: Option<PathBuf>,
     model_path: Option<PathBuf>,
@@ -8014,6 +8268,7 @@ async fn run_ask(
     });
     if model_cache::is_apple_m4_bitnet_artifact_id(model_id) {
         return run_bitnet_ask(
+            requested_backend,
             model_id,
             cache_dir,
             model_path,
@@ -8085,6 +8340,7 @@ async fn run_ask(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_bitnet_ask(
+    requested_backend: &str,
     model_id: &str,
     cache_dir: Option<PathBuf>,
     model_path: Option<PathBuf>,
@@ -8219,7 +8475,7 @@ async fn run_bitnet_ask(
         )
     });
     let ask_generation = crate::run_simple_generation(
-        APPLE_M4_CPU_NEON,
+        requested_backend,
         model.path.clone(),
         "auto".to_string(),
         None,
@@ -8299,6 +8555,7 @@ async fn run_bitnet_ask(
     }
     annotate_and_validate_bitnet_mac_ask_receipt(
         &json_out,
+        requested_backend,
         &model,
         &tokenizer,
         &tokenizer_sha256,
@@ -8843,7 +9100,7 @@ fn mac_context_envelope_json(
             "max_prompt_tokens": recorded_max_prompt_tokens,
             "evidence_profile": evidence_profile,
             "recorded_profiles": family.recorded_profiles(),
-            "source": "docs/slm/apple-m4-operator-envelope-v3.md",
+            "source": "docs/slm/apple-m4-operator-envelope-v4.md",
             "long_context_proof_item": "M4-CONTEXT-002",
         },
         "claim_boundary": {
@@ -9406,6 +9663,7 @@ async fn run_bitnet_smoke(
 
     let answer_receipt_path = sibling_receipt_path(&json_out, "answer");
     run_bitnet_ask(
+        APPLE_M4_CPU_NEON,
         model_id,
         cache_dir.clone(),
         model_path,
@@ -9627,6 +9885,7 @@ async fn run_bitnet_warm(request: BitnetWarmRun<'_>) -> Result<()> {
     let warm_session = crate::run_slm_warm_session(
         APPLE_M4_CPU_NEON,
         model.path.clone(),
+        None,
         "gguf".to_string(),
         Some(tokenizer.clone()),
         None,
@@ -10318,6 +10577,7 @@ async fn run_bitnet_benchmark_once(
         eprintln!("mac bitnet-benchmark: running one-shot ask path");
     }
     run_ask(
+        APPLE_M4_CPU_NEON,
         model_id,
         cache_dir.clone(),
         model_path.clone(),
@@ -12970,7 +13230,10 @@ fn mac_serve_models_catalog_has_supported_model(body: &serde_json::Value, model_
     body["catalog"]["rows"].as_array().is_some_and(|rows| {
         rows.iter().any(|row| {
             row["id"].as_str() == Some(model_id)
-                && matches!(row["state"].as_str(), Some("default" | "supported"))
+                && matches!(
+                    row["state"].as_str(),
+                    Some("default" | "supported" | "supported-non-default")
+                )
                 && row["fetch_command"].as_str().is_some()
         })
     })
@@ -13028,7 +13291,10 @@ fn mac_serve_models_catalog_recommended_commands_are_coherent(body: &serde_json:
     body["catalog"]["rows"].as_array().is_some_and(|rows| {
         rows.iter().any(|row| {
             row["id"].as_str() == Some(model_id)
-                && matches!(row["state"].as_str(), Some("default" | "supported"))
+                && matches!(
+                    row["state"].as_str(),
+                    Some("default" | "supported" | "supported-non-default")
+                )
                 && row["fetch_command"].as_str().is_some()
                 && row["verify_command"].as_str().is_some()
         })
@@ -14140,6 +14406,7 @@ async fn run_chat_session(
     crate::run_slm_warm_session(
         APPLE_M4_CPU_NEON,
         model.path.clone(),
+        None,
         "auto".to_string(),
         None,
         None,
@@ -14330,6 +14597,7 @@ async fn run_bitnet_chat_session(request: BitnetChatRun<'_>) -> Result<()> {
     crate::run_slm_warm_session(
         APPLE_M4_CPU_NEON,
         model.path.clone(),
+        None,
         "gguf".to_string(),
         Some(tokenizer.clone()),
         None,
@@ -14477,6 +14745,7 @@ async fn run_validate(request: MacValidateRun<'_>) -> Result<()> {
     crate::run_slm_warm_session(
         requested_backend,
         model.path.clone(),
+        None,
         "auto".to_string(),
         None,
         Some(corpus.clone()),
@@ -14837,6 +15106,9 @@ async fn run_benchmark(request: MacBenchmarkRun<'_>) -> Result<()> {
         }
         if repeat != 1 {
             anyhow::bail!("mac benchmark --calibrate cannot be combined with --repeat");
+        }
+        if requested_backend == APPLE_M3_AIR_CPU_NEON {
+            return run_apple_m3_benchmark_calibration(model_id, quiet, json_out);
         }
         return run_benchmark_calibration(model_id, cache_dir, requested_backend, quiet, json_out);
     }
@@ -15612,10 +15884,26 @@ async fn run_benchmark_variance(request: MacBenchmarkSummaryRun<'_>, repeat: usi
             "reported_stats": ["count", "p50", "p90", "p99", "min", "max", "samples"],
             "threshold_derivation": "uses the M4 operator envelope drift thresholds; this harness records variance and does not decide final release failure",
             "advisory_vs_failure": "timing and memory drift are advisory unless a later lane opts into fail-on-drift",
+            "thresholds": {
+                "timing_advisory_percent": 15.0,
+                "peak_memory_advisory_percent": 10.0,
+                "memory_drift_advisory_percent": 15.0,
+                "hard_failure_conditions": [
+                    "identity_mismatch",
+                    "timeout_or_not_run",
+                    "fallback_used",
+                    "required_receipt_field_missing",
+                    "claim_boundary_violation"
+                ],
+                "default_action": "advisory",
+                "fail_on_drift_requires_explicit_opt_in": true
+            },
         },
         "outlier_handling": {
-            "method": "none",
-            "reason": "raw repeat samples are preserved; M4-BENCH-005 may define filtering policy for published envelopes",
+            "method": "retain_all_raw_samples",
+            "filtering": "none",
+            "review_signal": "p99_vs_p50_and_min_max",
+            "reason": "outliers are not silently removed; operators review raw samples and classify extreme values before publishing an envelope",
         },
         "comparison_readiness": {
             "status": comparison_status,
@@ -15828,6 +16116,119 @@ fn run_benchmark_calibration(
     if !quiet {
         println!(
             "Mac benchmark calibration written to {} ({readiness_status})",
+            json_out.display()
+        );
+    }
+    Ok(())
+}
+
+fn run_apple_m3_benchmark_calibration(
+    model_id: &str,
+    quiet: bool,
+    json_out: PathBuf,
+) -> Result<()> {
+    let metadata = model_cache::apple_m4_slm_model_receipt_metadata(model_id)?;
+    let clock_resolution_samples = benchmark_calibration_clock_resolution_samples_ns();
+    let runner_overhead_samples = benchmark_calibration_runner_overhead_samples_ns();
+    let fixture_samples = benchmark_calibration_integer_fixture_samples_ns();
+    let invalid_reasons = benchmark_calibration_invalid_reasons(
+        &clock_resolution_samples,
+        &runner_overhead_samples,
+        &fixture_samples,
+    );
+    let readiness_status =
+        if invalid_reasons.is_empty() { "calibrated" } else { "invalid_for_comparison" };
+    let receipt = serde_json::json!({
+        "schema_version": "1.0.0",
+        "artifact_kind": APPLE_M3_AIR_BENCHMARK_CALIBRATION_ARTIFACT_KIND,
+        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "operator_command": "mac benchmark --calibrate",
+        "artifact_path": json_out.display().to_string(),
+        "requested_backend": APPLE_M3_AIR_CPU_NEON,
+        "selected_backend": APPLE_M3_AIR_CPU_NEON,
+        "runtime_api": apple_m3_air::CPU_NEON_RUNTIME_API,
+        "fallback_used": false,
+        "fallback_reason": serde_json::Value::Null,
+        "machine": {
+            "id": "apple-m3-macbook-air",
+            "expected_soc": "apple-m3",
+        },
+        "model": {
+            "id": metadata.id,
+            "repo": metadata.repo,
+            "revision": metadata.revision,
+            "file": metadata.file,
+            "sha256": metadata.sha256,
+            "bytes": metadata.bytes,
+            "family": metadata.family,
+            "architecture": metadata.architecture,
+            "quantization": metadata.quantization,
+        },
+        "tokenizer": {
+            "authority": metadata.tokenizer_authority,
+            "sha256": serde_json::Value::Null,
+            "sha256_status": "not_applicable_gguf_metadata_authority",
+        },
+        "calibration": {
+            "contract_version": "1.0.0",
+            "scope": "Apple M3 Air benchmark harness calibration",
+            "live_model_run": false,
+            "model_inference_timing": false,
+            "synthetic_timing_result_recorded": true,
+            "model_speed_claimed": false,
+            "clock": {
+                "source": "std::time::Instant",
+                "source_class": "monotonic_process_clock",
+                "monotonic": true,
+                "resolution_ns": benchmark_stat_json(&clock_resolution_samples),
+                "resolution_method": "observed non-zero consecutive Instant::now delta",
+                "attempts_limit": M4_BENCHMARK_CALIBRATION_CLOCK_ATTEMPTS,
+            },
+            "runner_overhead": {
+                "timer_pair_overhead_ns": benchmark_stat_json(&runner_overhead_samples),
+                "fixture_dispatch_overhead_ns": benchmark_stat_json(&fixture_samples),
+                "measured_iterations": M4_BENCHMARK_CALIBRATION_MEASURED_ITERATIONS,
+            },
+            "invalid_comparison_reasons": invalid_reasons.clone(),
+        },
+        "comparison_readiness": {
+            "status": readiness_status,
+            "can_compare_timing": invalid_reasons.is_empty(),
+            "invalid_comparison_reasons": invalid_reasons.clone(),
+            "advisory_warnings": ["synthetic_fixtures_are_not_model_inference"],
+            "next_step": "Run an M3-specific release benchmark profile before interpreting model timing drift.",
+        },
+        "build": {
+            "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+            "release_mode": !cfg!(debug_assertions),
+        },
+        "claim_boundary": {
+            "benchmark_calibration_only": true,
+            "synthetic_timing_only": true,
+            "live_model_run": false,
+            "model_inference_timing": false,
+            "model_speed_claimed": false,
+            "dense_slm_only": true,
+            "bitnet_evidence": false,
+            "bitnet_quality_claimed": false,
+            "chat_enabled": false,
+            "serve_enabled": false,
+            "full_metal_inference_claimed": false,
+            "mpsgraph_inference_claimed": false,
+            "neural_engine_execution_claimed": false,
+            "qk256_apple_claimed": false,
+            "macbook_evidence": true,
+            "broad_performance_claim": false,
+            "speedup_claim": false,
+        },
+        "broad_performance_claim": false,
+        "speedup_claim": false,
+    });
+    validate_mac_receipt_value(&json_out, &receipt)?;
+    write_json_receipt(&json_out, &receipt)?;
+    if !quiet {
+        println!(
+            "Apple M3 Air benchmark calibration written to {} ({readiness_status})",
             json_out.display()
         );
     }
@@ -16780,6 +17181,8 @@ fn benchmark_stat_json(samples: &[f64]) -> serde_json::Value {
         "p99": optional_f64_json(stats.p99),
         "min": optional_f64_json(stats.min),
         "max": optional_f64_json(stats.max),
+        "stddev": optional_f64_json(stats.stddev),
+        "cv_pct": optional_f64_json(stats.cv_pct),
         "samples": samples.iter().map(|sample| round3(*sample)).collect::<Vec<_>>(),
     })
 }
@@ -16798,14 +17201,29 @@ struct BenchmarkStats {
     p99: Option<f64>,
     min: Option<f64>,
     max: Option<f64>,
+    stddev: Option<f64>,
+    cv_pct: Option<f64>,
 }
 
 fn benchmark_stats(samples: &[f64]) -> BenchmarkStats {
     let mut sorted = samples.iter().copied().filter(|value| value.is_finite()).collect::<Vec<_>>();
     sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
     if sorted.is_empty() {
-        return BenchmarkStats { count: 0, p50: None, p90: None, p99: None, min: None, max: None };
+        return BenchmarkStats {
+            count: 0,
+            p50: None,
+            p90: None,
+            p99: None,
+            min: None,
+            max: None,
+            stddev: None,
+            cv_pct: None,
+        };
     }
+    let mean = sorted.iter().sum::<f64>() / sorted.len() as f64;
+    let stddev = (sorted.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
+        / sorted.len() as f64)
+        .sqrt();
     BenchmarkStats {
         count: sorted.len(),
         p50: Some(round3(percentile_nearest_rank(&sorted, 50.0))),
@@ -16813,6 +17231,12 @@ fn benchmark_stats(samples: &[f64]) -> BenchmarkStats {
         p99: Some(round3(percentile_nearest_rank(&sorted, 99.0))),
         min: sorted.first().map(|value| round3(*value)),
         max: sorted.last().map(|value| round3(*value)),
+        stddev: Some(round3(stddev)),
+        cv_pct: if mean.abs() > f64::EPSILON {
+            Some(round3(stddev / mean.abs() * 100.0))
+        } else {
+            None
+        },
     }
 }
 
@@ -16951,6 +17375,7 @@ async fn run_warm_profile_set(
         crate::run_slm_warm_session(
             requested_backend,
             model.path.clone(),
+            None,
             "auto".to_string(),
             None,
             None,
@@ -17641,6 +18066,7 @@ fn annotate_and_validate_dense_chat_smoke_receipt(
 
 fn annotate_and_validate_bitnet_mac_ask_receipt(
     path: &Path,
+    requested_backend: &str,
     model: &VerifiedCachedModel,
     tokenizer: &Path,
     tokenizer_sha256: &str,
@@ -17650,7 +18076,32 @@ fn annotate_and_validate_bitnet_mac_ask_receipt(
         .with_context(|| format!("failed to read BitNet Mac ask receipt {}", path.display()))?;
     let mut receipt: serde_json::Value = serde_json::from_slice(&bytes)
         .with_context(|| format!("invalid BitNet Mac ask receipt {}", path.display()))?;
-    validate_mac_receipt_value(path, &receipt)?;
+    {
+        let Some(object) = receipt.as_object_mut() else {
+            anyhow::bail!("BitNet Mac ask receipt {} is not a JSON object", path.display());
+        };
+        object.insert("operator_command".to_string(), serde_json::json!("mac ask"));
+        object.insert("model_id".to_string(), serde_json::json!(model.id));
+        object.insert("model_family".to_string(), serde_json::json!("bitnet"));
+        object.insert("prompt_template".to_string(), serde_json::json!(BITNET_M4_PROMPT_TEMPLATE));
+        if requested_backend == APPLE_M3_AIR_CPU_NEON {
+            object.insert(
+                "artifact_kind".to_string(),
+                serde_json::json!(BITNET_APPLE_M3_AIR_MAC_ASK_ARTIFACT_KIND),
+            );
+        }
+        let model_receipt =
+            object.get_mut("model").and_then(serde_json::Value::as_object_mut).ok_or_else(
+                || anyhow!("BitNet Mac ask receipt {} is missing model metadata", path.display()),
+            )?;
+        model_receipt.insert("family".to_string(), serde_json::json!("bitnet"));
+        model_receipt.insert("architecture".to_string(), serde_json::json!(model.architecture));
+        model_receipt.insert("quant_format".to_string(), serde_json::json!(model.quantization));
+        model_receipt
+            .insert("answer_ready_artifact_available".to_string(), serde_json::json!(true));
+        model_receipt
+            .insert("answer_ready".to_string(), serde_json::json!({ "state": "answer_ready" }));
+    }
     if receipt["model"]["sha256"].as_str() != Some(BITNET_M4_EXPECTED_MODEL_SHA256) {
         anyhow::bail!("{} does not use the accepted Microsoft BitNet I2_S GGUF", path.display());
     }
@@ -17684,7 +18135,6 @@ fn annotate_and_validate_bitnet_mac_ask_receipt(
     let Some(object) = receipt.as_object_mut() else {
         anyhow::bail!("BitNet Mac ask receipt {} is not a JSON object", path.display());
     };
-    object.insert("operator_command".to_string(), serde_json::json!("mac ask"));
     object.insert(
         "model_cache".to_string(),
         serde_json::json!({
@@ -17706,8 +18156,8 @@ fn annotate_and_validate_bitnet_mac_ask_receipt(
         "mac_bitnet_claim_boundary".to_string(),
         serde_json::json!({
             "bitnet_one_shot_mac_ask": true,
-            "answer_corpus_proof_gate": "MODEL-ARTIFACT-007/M4-QA-001",
-            "requested_backend": APPLE_M4_CPU_NEON,
+            "answer_corpus_proof_gate": if requested_backend == APPLE_M3_AIR_CPU_NEON { "M3MBA-037" } else { "MODEL-ARTIFACT-007/M4-QA-001" },
+            "requested_backend": requested_backend,
             "tokenizer_path": tokenizer,
             "tokenizer_sha256": tokenizer_sha256,
             "chat_enabled": false,
@@ -18175,6 +18625,760 @@ fn bitnet_warm_profile_set_receipt_json(
         "chat_enabled": false,
         "serve_enabled": false,
     }))
+}
+
+fn run_m3_resident_scorecard(
+    resident_path: &Path,
+    json_out: &Path,
+    markdown_out: &Path,
+    json: bool,
+) -> Result<()> {
+    let baseline_path = Path::new(M3_RESIDENT_SCORECARD_BASELINE);
+    let baseline_bytes = std::fs::read(baseline_path)
+        .with_context(|| format!("failed to read {}", baseline_path.display()))?;
+    let (scorecard, _) =
+        write_m3_resident_scorecard(resident_path, &baseline_bytes, json_out, markdown_out)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&scorecard)?);
+    } else {
+        println!("M3 resident scorecard: passed");
+        println!("JSON: {}", json_out.display());
+        println!("Markdown: {}", markdown_out.display());
+        println!("Next target: prompt_prefill_latency");
+    }
+    Ok(())
+}
+
+fn write_m3_resident_scorecard(
+    resident_path: &Path,
+    baseline_bytes: &[u8],
+    json_out: &Path,
+    markdown_out: &Path,
+) -> Result<(serde_json::Value, String)> {
+    let resident_bytes = std::fs::read(resident_path)
+        .with_context(|| format!("failed to read {}", resident_path.display()))?;
+    let scorecard = build_m3_resident_scorecard(resident_path, &resident_bytes, baseline_bytes)?;
+    validate_m3_resident_scorecard_receipt(json_out, &scorecard)?;
+    let markdown = render_m3_resident_scorecard(json_out, &scorecard)?;
+    if let Some(parent) = markdown_out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    std::fs::write(markdown_out, &markdown)
+        .with_context(|| format!("failed to write {}", markdown_out.display()))?;
+    write_json_receipt(json_out, &scorecard)?;
+    Ok((scorecard, markdown))
+}
+
+fn m3_wall_comparison(resident_wall_ms: f64) -> (f64, f64) {
+    let reduction = (M3_COLD_BASELINE_WALL_MS - resident_wall_ms) / M3_COLD_BASELINE_WALL_MS;
+    (round3(reduction * 100.0), round3(M3_COLD_BASELINE_WALL_MS / resident_wall_ms))
+}
+
+fn build_m3_resident_scorecard(
+    resident_path: &Path,
+    resident_bytes: &[u8],
+    baseline_bytes: &[u8],
+) -> Result<serde_json::Value> {
+    let baseline_path = Path::new(M3_RESIDENT_SCORECARD_BASELINE);
+    let resident: serde_json::Value = serde_json::from_slice(resident_bytes)
+        .with_context(|| format!("invalid JSON receipt {}", resident_path.display()))?;
+    let baseline: serde_json::Value = serde_json::from_slice(baseline_bytes)
+        .with_context(|| format!("invalid JSON receipt {}", baseline_path.display()))?;
+    let baseline_sha256 = m3_resident::reference_sha256(baseline_bytes)?;
+    if baseline_sha256 != M3_RESIDENT_SCORECARD_BASELINE_SHA256 {
+        anyhow::bail!(
+            "M3 scorecard cold wall comparator requires committed baseline {} with SHA-256 {}",
+            M3_RESIDENT_SCORECARD_BASELINE,
+            M3_RESIDENT_SCORECARD_BASELINE_SHA256
+        );
+    }
+
+    require_exact_string_at(
+        resident_path,
+        &resident,
+        &["artifact_kind"],
+        bitnet_receipts_core::BITNET_APPLE_M3_AIR_LOCAL_ANSWER_CORPUS_ARTIFACT_KIND,
+    )?;
+    validate_mac_receipt_value(resident_path, &resident)?;
+    validate_mac_receipt_value(baseline_path, &baseline)?;
+    validate_m3_scorecard_pair(resident_path, &resident, baseline_path, &baseline)?;
+
+    let resident_cases = resident["cases"].as_array().context("missing M3 corpus cases")?;
+    let baseline_cases = baseline["cases"].as_array().context("missing M3 corpus cases")?;
+    let resident_wall_ms =
+        positive_f64_at(resident_path, &resident, &["resident_session", "total_wall_ms"])?;
+    let (improvement_pct, speedup) = m3_wall_comparison(resident_wall_ms);
+    let per_case = resident_cases
+        .iter()
+        .zip(baseline_cases)
+        .map(|(resident_case, baseline_case)| {
+            serde_json::json!({
+                "id": resident_case["id"],
+                "answer": resident_case["answer"],
+                "generated_token_ids": resident_case["token_ids"]["generated"],
+                "answer_text_parity": true,
+                "generated_token_id_parity": true,
+                "cold": {
+                    "prefill_ms": baseline_case["timing"]["prefill_ms"],
+                    "time_to_first_token_ms": baseline_case["timing"]["first_token_ms"],
+                    "steady_decode_tokens_per_second": baseline_case["timing"]["decode_steady_state_tok_s"],
+                },
+                "resident": {
+                    "prefill_ms": resident_case["timing"]["prefill_ms"],
+                    "time_to_first_token_ms": resident_case["timing"]["first_token_ms"],
+                    "steady_decode_tokens_per_second": resident_case["timing"]["decode_steady_state_tok_s"],
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut scorecard = serde_json::json!({
+        "schema_version": resident["schema_version"],
+        "artifact_kind": "bitnet_apple_m3_air_resident_scorecard",
+        "status": "passed",
+        "local_only": true,
+        "work_item": "M3MBA-038",
+        "requested_backend": APPLE_M3_AIR_CPU_NEON,
+        "selected_backend": APPLE_M3_AIR_CPU_NEON,
+        "runtime_api": apple_m3_air::CPU_NEON_RUNTIME_API,
+        "fallback_used": false,
+        "evidence": {
+            "resident_receipt": resident_path,
+            "resident_receipt_sha256": sha256_hex(resident_bytes),
+            "cold_baseline_receipt": baseline_path,
+            "cold_baseline_receipt_sha256": baseline_sha256,
+            "comparison_report": M3_RESIDENT_SCORECARD_REPORT,
+        },
+        "identity": {
+            "requested_backend": APPLE_M3_AIR_CPU_NEON,
+            "selected_backend": APPLE_M3_AIR_CPU_NEON,
+            "runtime_api": apple_m3_air::CPU_NEON_RUNTIME_API,
+            "fallback_used": false,
+            "model_sha256": resident["model"]["sha256"],
+            "tokenizer_sha256": resident["tokenizer"]["authority"]["sha256"],
+            "tokenizer_strict": true,
+        },
+        "correctness": {
+            "case_count": 5,
+            "quality_passed": 5,
+            "answer_text_parity": true,
+            "generated_token_id_parity": true,
+            "fresh_kv_cache_per_case": true,
+            "model_load_count": 1,
+            "tokenizer_load_count": 1,
+        },
+        "per_case": per_case,
+        "setup_build_friction": {
+            "model_run_or_download_triggered_by_scorecard": false,
+            "automatic_download": false,
+            "required_inputs": ["resident receipt", "committed cold baseline"],
+            "setup_measurement_status": "not_measured_by_source_receipts",
+            "build_measurement_status": "not_measured_by_source_receipts",
+            "build_profile_for_measured_run": resident["resident_session"]["cargo_profile_family"]
+                .as_str().unwrap_or(M3_UNRECORDED_PROFILE),
+            "command_purpose": "reproduce_with_recommended_cache_paths",
+            "measured_run_command": M3_RESIDENT_RUN_COMMAND,
+        },
+        "timing": {
+            "cold": m3_case_timing_summary(baseline_path, baseline_cases)?,
+            "resident": m3_case_timing_summary(resident_path, resident_cases)?,
+            "cold_full_corpus_wall_ms": M3_COLD_BASELINE_WALL_MS,
+            "resident_full_corpus_wall_ms": resident_wall_ms,
+            "wall_time_improvement_pct": improvement_pct,
+            "wall_time_speedup": speedup,
+        },
+        "memory": {
+            "available": false,
+            "status": "not_exposed_by_answer_corpus_receipt",
+            "bytes": serde_json::Value::Null,
+        },
+        "next_optimization_target": {
+            "id": "prompt_prefill_latency",
+            "count": 1,
+            "comparator": M3_PREFILL_COMPARATOR,
+            "reason": "prefill dominates time to first token after model and tokenizer load reuse",
+        },
+        "claim_boundary": {
+            "scope": "exact M3 MacBook Air CPU/NEON model, tokenizer, corpus, and receipts only",
+            "broad_apple_silicon": false,
+            "m4": false,
+            "metal": false,
+            "mpsgraph": false,
+            "neural_engine": false,
+            "qk256_acceleration": false,
+            "chat": false,
+            "serve": false,
+        },
+    });
+    if let Some(prefill) = m3_resident::observed_prefill(&resident, resident_cases)? {
+        scorecard["work_item"] = "M3MBA-039".into();
+        scorecard["setup_build_friction"]["measured_run_command"] = prefill.command().into();
+        scorecard["prefill"] = serde_json::to_value(prefill)?;
+    }
+    Ok(scorecard)
+}
+
+fn validate_m3_scorecard_pair(
+    resident_path: &Path,
+    resident: &serde_json::Value,
+    baseline_path: &Path,
+    baseline: &serde_json::Value,
+) -> Result<()> {
+    require_bool_at(resident_path, resident, &["resident_session", "enabled"], true)?;
+    if !baseline["resident_session"].is_null() {
+        anyhow::bail!("{} must be a cold, non-resident baseline", baseline_path.display());
+    }
+    for fields in [
+        &["backend"][..],
+        &["corpus", "name"][..],
+        &["corpus", "selected_case_ids"][..],
+        &["corpus", "selected_case_count"][..],
+        &["generation", "mode"][..],
+        &["generation", "deterministic"][..],
+        &["generation", "strict_loader"][..],
+        &["generation", "temperature"][..],
+        &["model", "fallback_loader_used"][..],
+        &["model", "sha256"][..],
+        &["tokenizer", "authority", "source"][..],
+        &["tokenizer", "authority", "sha256"][..],
+        &["tokenizer", "authority", "ggml_pre"][..],
+        &["tokenizer", "strict"][..],
+    ] {
+        let resident_value = fields.iter().fold(resident, |value, field| &value[*field]);
+        let baseline_value = fields.iter().fold(baseline, |value, field| &value[*field]);
+        if resident_value != baseline_value {
+            anyhow::bail!(
+                "M3 resident identity field {} does not match committed baseline",
+                fields.join(".")
+            );
+        }
+    }
+    for (path, receipt) in [(resident_path, resident), (baseline_path, baseline)] {
+        require_u64_exact(path, receipt, &["quality_summary", "total"], 5)?;
+        require_u64_exact(path, receipt, &["quality_summary", "passed"], 5)?;
+        require_u64_exact(path, receipt, &["quality_summary", "failed"], 0)?;
+        require_u64_exact(path, receipt, &["quality_summary", "timeout"], 0)?;
+        require_u64_exact(path, receipt, &["quality_summary", "not_run"], 0)?;
+    }
+    let resident_cases = resident["cases"]
+        .as_array()
+        .ok_or_else(|| anyhow!("{} cases must be an array", resident_path.display()))?;
+    let baseline_cases = baseline["cases"]
+        .as_array()
+        .ok_or_else(|| anyhow!("{} cases must be an array", baseline_path.display()))?;
+    if resident_cases.len() != M3_SCORECARD_CASES.len()
+        || baseline_cases.len() != resident_cases.len()
+    {
+        anyhow::bail!("M3 resident scorecard requires exactly five resident and baseline cases");
+    }
+    let session = &resident["resident_session"];
+    // M3MBA-035 receipts predate build metadata. Keep these usable without
+    // inferring their profile from the command or from the rendering binary.
+    let profile = session.get("cargo_profile_family");
+    if profile.is_some_and(|value| value.as_str() != Some("release"))
+        || (profile.is_none() && resident["schema_version"] != "1.0.0")
+    {
+        anyhow::bail!("M3 scorecard requires a release-family resident run");
+    }
+    let load_ms = positive_f64_at(resident_path, session, &["model_load_ms"])?
+        + positive_f64_at(resident_path, session, &["tokenizer_load_ms"])?;
+    let mut generation_ms = 0.0;
+    for (index, (resident_case, baseline_case)) in
+        resident_cases.iter().zip(baseline_cases).enumerate()
+    {
+        let id = baseline_case["id"].as_str().unwrap_or("<missing>");
+        if id != M3_SCORECARD_CASES[index].0 {
+            anyhow::bail!("M3 scorecard case {index} must be {}", M3_SCORECARD_CASES[index].0);
+        }
+        if resident_case["id"] != baseline_case["id"] {
+            anyhow::bail!("M3 scorecard case {index} ID does not match baseline");
+        }
+        if resident_case["resident_session"].get("cargo_profile_family") != profile {
+            anyhow::bail!("M3 scorecard case {id} disagrees with the session build profile");
+        }
+        for field in ["question", "prompt_template"] {
+            if resident_case[field] != baseline_case[field] {
+                anyhow::bail!("M3 scorecard case {index} ({id}) {field} does not match baseline");
+            }
+        }
+        if resident_case["prompt"]["rendered_sha256"] != baseline_case["prompt"]["rendered_sha256"]
+            || resident_case["prompt"]["rendered_text"] != baseline_case["prompt"]["rendered_text"]
+            || resident_case["token_ids"]["prompt"] != baseline_case["token_ids"]["prompt"]
+            || resident_case["tokens"]["prompt_ids"] != baseline_case["token_ids"]["prompt"]
+        {
+            anyhow::bail!(
+                "M3 scorecard case {index} ({id}) rendered prompt does not match baseline"
+            );
+        }
+        if resident_case["answer"] != baseline_case["answer"] {
+            anyhow::bail!("M3 scorecard case {index} ({id}) answer does not match baseline");
+        }
+        if resident_case["token_ids"]["generated"] != baseline_case["token_ids"]["generated"]
+            || resident_case["tokens"]["generated_ids"] != baseline_case["token_ids"]["generated"]
+        {
+            anyhow::bail!(
+                "M3 scorecard case {index} ({id}) generated token IDs do not match baseline"
+            );
+        }
+        for field in ["source", "sha256", "ggml_pre"] {
+            if resident_case["tokenizer"]["authority"][field]
+                != baseline["tokenizer"]["authority"][field]
+            {
+                anyhow::bail!(
+                    "M3 scorecard case {id} tokenizer authority {field} does not match baseline"
+                );
+            }
+        }
+        require_exact_string_at(resident_path, resident_case, &["status"], "passed")?;
+        require_bool_at(resident_path, resident_case, &["quality", "passed"], true)?;
+        if resident_case["quality"]["gate_kind"] != baseline_case["quality"]["gate_kind"]
+            || !resident_case["quality"]["failed_rules"].as_array().is_some_and(Vec::is_empty)
+        {
+            anyhow::bail!("M3 scorecard case {id} must pass its baseline answer gate");
+        }
+        // The resident producer charges both loads to the first case only.
+        for field in ["model_load_ms", "tokenizer_load_ms"] {
+            let expected = if index == 0 { session[field].as_f64() } else { Some(0.0) };
+            if resident_case["timing"][field].as_f64() != expected {
+                anyhow::bail!(
+                    "M3 scorecard case {id} {field} disagrees with resident load accounting"
+                );
+            }
+        }
+        generation_ms += m3_resident_case_duration(resident_path, resident_case)?;
+    }
+    let recorded_ms = positive_f64_at(resident_path, session, &["case_generation_total_ms"])?;
+    if (generation_ms - recorded_ms).abs() > 0.001 {
+        anyhow::bail!("M3 resident case_generation_total_ms must match the sum of case durations");
+    }
+    if positive_f64_at(resident_path, session, &["total_wall_ms"])? < load_ms + generation_ms {
+        anyhow::bail!("M3 resident wall time cannot be shorter than loads and case generation");
+    }
+    Ok(())
+}
+
+fn m3_resident_case_duration(path: &Path, case: &serde_json::Value) -> Result<f64> {
+    let measured = |field| positive_f64_at(path, case, &["timing", field]);
+    let total = measured("total_ms")?;
+    let tokenize = finite_f64_at(path, case, &["timing", "tokenize_ms"])?;
+    let prefill = measured("prefill_ms")?;
+    let first_token = measured("first_token_ms")?;
+    let decode = measured("decode_total_ms")?;
+    if case["prompt_prefill"]["duration_ms"].as_f64() != Some(prefill)
+        || case["latency"]["cmd_to_first_ms"].as_f64() != Some(first_token)
+        || case["latency"]["decode_first_ms"].as_f64() != Some(first_token)
+        || case["latency"]["total_ms"].as_f64() != Some(total)
+    {
+        anyhow::bail!("M3 case {} has conflicting copies of phase timings", case["id"]);
+    }
+    // The resident producer truncates first-token time to whole milliseconds.
+    if tokenize < 0.0
+        || first_token + 1.0 < tokenize + prefill
+        || first_token > total
+        || tokenize + prefill + decode > total
+    {
+        anyhow::bail!(
+            "M3 case {} has inconsistent tokenization, prefill, first token or decode time",
+            case["id"]
+        );
+    }
+    let count = case["token_ids"]["generated"].as_array().context("missing generated IDs")?.len();
+    let expected = count as f64 / (decode / 1000.0);
+    if !expected.is_finite()
+        || (measured("decode_steady_state_tok_s")? - expected).abs() > expected * 1e-9
+    {
+        anyhow::bail!("M3 case {} decode rate disagrees with elapsed time and IDs", case["id"]);
+    }
+    Ok(total)
+}
+
+fn validate_m3_resident_scorecard_receipt(
+    path: &Path,
+    receipt: &serde_json::Value,
+) -> Result<(Option<usize>, Option<usize>)> {
+    let measured = m3_resident::validate_prefill(receipt)?.is_some();
+    require_exact_string_at(path, receipt, &["status"], "passed")?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["work_item"],
+        if measured { "M3MBA-039" } else { "M3MBA-038" },
+    )?;
+    require_bool_at(path, receipt, &["local_only"], true)?;
+    require_exact_string_at(path, receipt, &["requested_backend"], APPLE_M3_AIR_CPU_NEON)?;
+    require_exact_string_at(path, receipt, &["selected_backend"], APPLE_M3_AIR_CPU_NEON)?;
+    require_exact_string_at(path, receipt, &["runtime_api"], apple_m3_air::CPU_NEON_RUNTIME_API)?;
+    require_bool_at(path, receipt, &["fallback_used"], false)?;
+    require_u64_exact(path, receipt, &["correctness", "case_count"], 5)?;
+    require_u64_exact(path, receipt, &["correctness", "quality_passed"], 5)?;
+    for field in ["answer_text_parity", "generated_token_id_parity", "fresh_kv_cache_per_case"] {
+        require_bool_at(path, receipt, &["correctness", field], true)?;
+    }
+    require_u64_exact(path, receipt, &["correctness", "model_load_count"], 1)?;
+    require_u64_exact(path, receipt, &["correctness", "tokenizer_load_count"], 1)?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["identity", "model_sha256"],
+        BITNET_M4_EXPECTED_MODEL_SHA256,
+    )?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["identity", "tokenizer_sha256"],
+        BITNET_M4_EXPECTED_TOKENIZER_SHA256,
+    )?;
+    require_bool_at(path, receipt, &["identity", "tokenizer_strict"], true)?;
+    for field in ["requested_backend", "selected_backend", "runtime_api", "fallback_used"] {
+        if receipt["identity"][field] != receipt[field] {
+            anyhow::bail!("{} inconsistent M3 scorecard identity.{field}", path.display());
+        }
+    }
+    require_bool_at(
+        path,
+        receipt,
+        &["setup_build_friction", "model_run_or_download_triggered_by_scorecard"],
+        false,
+    )?;
+    require_bool_at(path, receipt, &["setup_build_friction", "automatic_download"], false)?;
+    for field in ["setup_measurement_status", "build_measurement_status"] {
+        require_exact_string_at(
+            path,
+            receipt,
+            &["setup_build_friction", field],
+            "not_measured_by_source_receipts",
+        )?;
+    }
+    m3_scorecard_profile(path, receipt)?;
+    require_bool_at(path, receipt, &["memory", "available"], false)?;
+    if receipt["memory"].get("bytes") != Some(&serde_json::Value::Null) {
+        anyhow::bail!("{} memory.bytes must be null when unavailable", path.display());
+    }
+    require_exact_string_at(
+        path,
+        receipt,
+        &["memory", "status"],
+        "not_exposed_by_answer_corpus_receipt",
+    )?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["next_optimization_target", "id"],
+        "prompt_prefill_latency",
+    )?;
+    require_u64_exact(path, receipt, &["next_optimization_target", "count"], 1)?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["next_optimization_target", "comparator"],
+        M3_PREFILL_COMPARATOR,
+    )?;
+    for field in [
+        "broad_apple_silicon",
+        "m4",
+        "metal",
+        "mpsgraph",
+        "neural_engine",
+        "qk256_acceleration",
+        "chat",
+        "serve",
+    ] {
+        require_bool_at(path, receipt, &["claim_boundary", field], false)?;
+    }
+    require_non_empty_string_at(path, receipt, &["evidence", "resident_receipt"])?;
+    let resident_sha =
+        require_non_empty_string_at(path, receipt, &["evidence", "resident_receipt_sha256"])?;
+    if !is_sha256_hex(resident_sha) {
+        anyhow::bail!("{} evidence.resident_receipt_sha256 must be SHA-256 hex", path.display());
+    }
+    require_exact_string_at(
+        path,
+        receipt,
+        &["evidence", "cold_baseline_receipt"],
+        M3_RESIDENT_SCORECARD_BASELINE,
+    )?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["evidence", "cold_baseline_receipt_sha256"],
+        M3_RESIDENT_SCORECARD_BASELINE_SHA256,
+    )?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["evidence", "comparison_report"],
+        M3_RESIDENT_SCORECARD_REPORT,
+    )?;
+    let per_case = receipt["per_case"]
+        .as_array()
+        .ok_or_else(|| anyhow!("{} per_case must be an array", path.display()))?;
+    if per_case.len() != M3_SCORECARD_CASES.len() {
+        anyhow::bail!("{} scorecard must contain exactly five per_case rows", path.display());
+    }
+    let mut generated_tokens = 0;
+    for (case, (id, answer, expected_ids, _)) in per_case.iter().zip(M3_SCORECARD_CASES) {
+        require_exact_string_at(path, case, &["id"], id)?;
+        require_exact_string_at(path, case, &["answer"], answer)?;
+        require_bool_at(path, case, &["answer_text_parity"], true)?;
+        require_bool_at(path, case, &["generated_token_id_parity"], true)?;
+        let ids = case["generated_token_ids"].as_array().ok_or_else(|| {
+            anyhow!("{} case {id} generated_token_ids must be an array", path.display())
+        })?;
+        if case["generated_token_ids"] != serde_json::json!(expected_ids) {
+            anyhow::bail!(
+                "{} case {id} generated_token_ids differ from the cold baseline",
+                path.display()
+            );
+        }
+        generated_tokens += ids.len();
+    }
+    validate_m3_scorecard_timings(path, receipt, per_case)?;
+    Ok((Some(per_case.len()), Some(generated_tokens)))
+}
+
+fn validate_m3_scorecard_timings(
+    path: &Path,
+    receipt: &serde_json::Value,
+    per_case: &[serde_json::Value],
+) -> Result<()> {
+    let resident_wall =
+        positive_f64_at(path, receipt, &["timing", "resident_full_corpus_wall_ms"])?;
+    let (improvement, speedup) = m3_wall_comparison(resident_wall);
+    for (field, expected) in [
+        ("cold_full_corpus_wall_ms", M3_COLD_BASELINE_WALL_MS),
+        ("wall_time_improvement_pct", improvement),
+        ("wall_time_speedup", speedup),
+    ] {
+        let actual = finite_f64_at(path, receipt, &["timing", field])?;
+        if !expected.is_finite() || (actual - expected).abs() > 1e-9 {
+            anyhow::bail!("{} timing.{field} must be {expected}, got {actual}", path.display());
+        }
+    }
+    positive_f64_at(path, receipt, &["timing", "wall_time_speedup"])?;
+    for (phase, wall_ms) in [("cold", M3_COLD_BASELINE_WALL_MS), ("resident", resident_wall)] {
+        let mut minimum_wall_ms = 0.0;
+        for case in per_case {
+            let first_token = positive_f64_at(path, case, &[phase, "time_to_first_token_ms"])?;
+            if first_token + 1.0 < positive_f64_at(path, case, &[phase, "prefill_ms"])? {
+                anyhow::bail!("{} {phase} first token precedes prefill", path.display());
+            }
+            minimum_wall_ms += first_token;
+        }
+        for metric in ["model_load_ms", "tokenizer_load_ms"] {
+            let stat = |key| finite_f64_at(path, receipt, &["timing", phase, metric, key]);
+            let (total, mean, min, max) =
+                (stat("total")?, stat("mean")?, stat("min")?, stat("max")?);
+            // Each of N loads and the total can be rounded by up to 0.0005 ms.
+            // At least one load must attain each reported extreme.
+            let n = per_case.len() as f64;
+            let tolerance = (n + 1.0) * 0.0005;
+            if total <= 0.0
+                || mean <= 0.0
+                || min > mean
+                || max < mean
+                || max > total
+                || (n * mean - total).abs() > tolerance
+                || total + tolerance < (n - 1.0) * min + max
+                || total - tolerance > min + (n - 1.0) * max
+                || (phase == "resident" && (min != 0.0 || max != total))
+                || (phase == "cold" && min <= 0.0)
+            {
+                anyhow::bail!("{} inconsistent {phase} {metric} summary", path.display());
+            }
+            minimum_wall_ms += total;
+        }
+        if minimum_wall_ms > wall_ms + 0.001 {
+            anyhow::bail!(
+                "{} {phase} wall time cannot cover loads and first tokens",
+                path.display()
+            );
+        }
+        for metric in ["prefill_ms", "time_to_first_token_ms", "steady_decode_tokens_per_second"] {
+            let values = per_case
+                .iter()
+                .map(|case| positive_f64_at(path, case, &[phase, metric]))
+                .collect::<Result<Vec<_>>>()?;
+            let expected = timing_metric_summary(&values);
+            for stat in ["total", "mean", "min", "max"] {
+                let fields = ["timing", phase, metric, stat];
+                let actual = positive_f64_at(path, receipt, &fields)?;
+                if (actual - finite_f64_at(path, &expected, &[stat])?).abs() > 1e-9 {
+                    anyhow::bail!("{} inconsistent {}", path.display(), fields.join("."));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn finite_f64_at(path: &Path, value: &serde_json::Value, fields: &[&str]) -> Result<f64> {
+    let observed = fields.iter().fold(value, |current, field| &current[*field]);
+    let number = observed
+        .as_f64()
+        .ok_or_else(|| anyhow!("{} field {} must be a number", path.display(), fields.join(".")))?;
+    if !number.is_finite() {
+        anyhow::bail!("{} field {} must be finite", path.display(), fields.join("."));
+    }
+    Ok(number)
+}
+
+fn positive_f64_at(path: &Path, value: &serde_json::Value, fields: &[&str]) -> Result<f64> {
+    let observed = fields.iter().fold(value, |current, field| &current[*field]);
+    let number = observed
+        .as_f64()
+        .ok_or_else(|| anyhow!("{} field {} must be a number", path.display(), fields.join(".")))?;
+    if !number.is_finite() || number <= 0.0 {
+        anyhow::bail!("{} field {} must be positive", path.display(), fields.join("."));
+    }
+    Ok(number)
+}
+
+fn m3_case_timing_summary(path: &Path, cases: &[serde_json::Value]) -> Result<serde_json::Value> {
+    let metric = |field: &str| -> Result<Vec<f64>> {
+        cases.iter().map(|case| positive_f64_at(path, case, &["timing", field])).collect()
+    };
+    let load_metric = |field: &str| -> Result<Vec<f64>> {
+        cases
+            .iter()
+            .map(|case| {
+                let value = case["timing"][field].as_f64().ok_or_else(|| {
+                    anyhow!("{} field timing.{field} must be a number", path.display())
+                })?;
+                if !value.is_finite() || value < 0.0 {
+                    anyhow::bail!("{} field timing.{field} must be non-negative", path.display());
+                }
+                Ok(value)
+            })
+            .collect()
+    };
+    let model_load = load_metric("model_load_ms")?;
+    let tokenizer_load = load_metric("tokenizer_load_ms")?;
+    Ok(serde_json::json!({
+        "model_load_ms": timing_metric_summary(&model_load),
+        "tokenizer_load_ms": timing_metric_summary(&tokenizer_load),
+        "prefill_ms": timing_metric_summary(&metric("prefill_ms")?),
+        "time_to_first_token_ms": timing_metric_summary(&metric("first_token_ms")?),
+        "steady_decode_tokens_per_second": timing_metric_summary(&metric("decode_steady_state_tok_s")?),
+    }))
+}
+
+fn timing_metric_summary(values: &[f64]) -> serde_json::Value {
+    let total = values.iter().sum::<f64>();
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    serde_json::json!({
+        "total": round3(total),
+        "mean": round3(total / values.len() as f64),
+        "min": round3(min),
+        "max": round3(max),
+    })
+}
+
+fn m3_scorecard_profile<'a>(path: &Path, scorecard: &'a serde_json::Value) -> Result<&'a str> {
+    let profile = require_non_empty_string_at(
+        path,
+        scorecard,
+        &["setup_build_friction", "build_profile_for_measured_run"],
+    )?;
+    if profile != "release"
+        && !(profile == M3_UNRECORDED_PROFILE && scorecard["schema_version"] == "1.0.0")
+    {
+        anyhow::bail!("{} invalid M3 resident build profile {profile}", path.display());
+    }
+    Ok(profile)
+}
+
+fn render_m3_resident_scorecard(path: &Path, scorecard: &serde_json::Value) -> Result<String> {
+    use std::fmt::Write as _;
+
+    let timing = |fields: &[&str]| finite_f64_at(path, &scorecard["timing"], fields);
+    let evidence = |field: &str| require_non_empty_string_at(path, scorecard, &["evidence", field]);
+    let improvement = timing(&["wall_time_improvement_pct"])?;
+    let build = if m3_scorecard_profile(path, scorecard)? == "release" {
+        "The resident receipt records the Cargo release profile family."
+    } else {
+        "The resident receipt does not record the producer's build profile."
+    };
+    let prefill = m3_resident::prefill_description(scorecard)?;
+    let wall_change = if improvement > 0.0 {
+        format!("{improvement:.1}% less wall time")
+    } else if improvement < 0.0 {
+        format!("{:.1}% more wall time", -improvement)
+    } else {
+        "unchanged wall time".to_string()
+    };
+    let mut report = format!(
+        "# M3 BitNet Resident Scorecard
+
+**Passed** on the exact M3 MacBook Air CPU/NEON profile. All five answer gates passed.
+Answers and generated token IDs match the cold baseline. Each case used a fresh KV cache.
+The resident session loaded the model and tokenizer once each with `fallback=false`.
+{prefill}
+
+| Metric | Committed cold baseline | Measured resident run |
+| --- | ---: | ---: |
+| Full corpus wall | {:.3} s | {:.3} s |
+| Model load total | {:.3} s | {:.3} s |
+| Tokenizer load total | {:.3} s | {:.3} s |
+| Prefill mean | {:.3} s | {:.3} s |
+| Time to first token mean | {:.3} s | {:.3} s |
+| Steady decode mean | {:.3} tok/s | {:.3} tok/s |
+
+The resident run used **{wall_change}** ({:.3}x).
+
+| Case | Answer | Resident prefill | First token | Steady decode |
+| --- | --- | ---: | ---: | ---: |
+",
+        timing(&["cold_full_corpus_wall_ms"])? / 1000.0,
+        timing(&["resident_full_corpus_wall_ms"])? / 1000.0,
+        timing(&["cold", "model_load_ms", "total"])? / 1000.0,
+        timing(&["resident", "model_load_ms", "total"])? / 1000.0,
+        timing(&["cold", "tokenizer_load_ms", "total"])? / 1000.0,
+        timing(&["resident", "tokenizer_load_ms", "total"])? / 1000.0,
+        timing(&["cold", "prefill_ms", "mean"])? / 1000.0,
+        timing(&["resident", "prefill_ms", "mean"])? / 1000.0,
+        timing(&["cold", "time_to_first_token_ms", "mean"])? / 1000.0,
+        timing(&["resident", "time_to_first_token_ms", "mean"])? / 1000.0,
+        timing(&["cold", "steady_decode_tokens_per_second", "mean"])?,
+        timing(&["resident", "steady_decode_tokens_per_second", "mean"])?,
+        timing(&["wall_time_speedup"])?,
+    );
+    for case in scorecard["per_case"].as_array().context("missing M3 scorecard rows")? {
+        writeln!(
+            report,
+            "| `{}` | {} | {:.3} s | {:.3} s | {:.3} tok/s |",
+            require_non_empty_string_at(path, case, &["id"])?,
+            require_non_empty_string_at(path, case, &["answer"])?,
+            positive_f64_at(path, case, &["resident", "prefill_ms"])? / 1000.0,
+            positive_f64_at(path, case, &["resident", "time_to_first_token_ms"])? / 1000.0,
+            positive_f64_at(path, case, &["resident", "steady_decode_tokens_per_second"])?,
+        )?;
+    }
+    writeln!(
+        report,
+        "
+The `yes_no_water` gate accepts either a yes or a no prefix. These checks measure
+reproducibility and format. They do not establish factual accuracy.
+
+**Next target** is prompt prefill latency. Compare per-case `timing.prefill_ms` and
+`timing.first_token_ms` against this resident run.
+
+{build} To reproduce the measurement, use a release build and cached model and tokenizer.
+The receipts omit setup time, build time and peak memory. Rendering only reads local receipts.
+
+- Resident receipt `{}` (SHA-256 `{}`)
+- Cold receipt `{}` (SHA-256 `{}`)
+- Cold process wall time from `{}`
+
+These results apply only to this M3 Air corpus. They do not establish broad Apple Silicon,
+M4, accelerator, chat or server performance.",
+        evidence("resident_receipt")?,
+        evidence("resident_receipt_sha256")?,
+        evidence("cold_baseline_receipt")?,
+        evidence("cold_baseline_receipt_sha256")?,
+        evidence("comparison_report")?,
+    )?;
+    Ok(report)
 }
 
 fn run_receipts_check(path: &Path, regression_baseline: Option<&Path>, json: bool) -> Result<()> {
@@ -21729,8 +22933,21 @@ fn validate_mac_receipt_value(
             path.display()
         );
     }
-    if runtime_api != "cpu" {
-        anyhow::bail!("{} runtime_api must be cpu, got {runtime_api:?}", path.display());
+    let expected_runtime_api = if artifact_kind
+        == bitnet_receipts_core::BITNET_APPLE_M3_AIR_LOCAL_ANSWER_CORPUS_ARTIFACT_KIND
+        || artifact_kind == "bitnet_apple_m3_air_resident_scorecard"
+        || artifact_kind == BITNET_APPLE_M3_AIR_MAC_ASK_ARTIFACT_KIND
+        || artifact_kind == APPLE_M3_AIR_BENCHMARK_CALIBRATION_ARTIFACT_KIND
+    {
+        apple_m3_air::CPU_NEON_RUNTIME_API
+    } else {
+        "cpu"
+    };
+    if runtime_api != expected_runtime_api {
+        anyhow::bail!(
+            "{} runtime_api must be {expected_runtime_api}, got {runtime_api:?}",
+            path.display()
+        );
     }
     if fallback_used {
         anyhow::bail!(
@@ -21812,6 +23029,7 @@ fn validate_mac_receipt_value(
             receipt,
             "bitnet_apple_m4_local_answer_corpus",
             APPLE_M4_CPU_NEON,
+            "cpu",
         )?
     } else if artifact_kind
         == bitnet_receipts_core::BITNET_APPLE_M3_AIR_LOCAL_ANSWER_CORPUS_ARTIFACT_KIND
@@ -21822,7 +23040,12 @@ fn validate_mac_receipt_value(
             receipt,
             bitnet_receipts_core::BITNET_APPLE_M3_AIR_LOCAL_ANSWER_CORPUS_ARTIFACT_KIND,
             APPLE_M3_AIR_CPU_NEON,
+            apple_m3_air::CPU_NEON_RUNTIME_API,
         )?
+    } else if artifact_kind == "bitnet_apple_m3_air_resident_scorecard" {
+        validate_m3_resident_scorecard_receipt(path, receipt)?
+    } else if artifact_kind == BITNET_APPLE_M3_AIR_MAC_ASK_ARTIFACT_KIND {
+        validate_apple_m3_bitnet_mac_ask_receipt(path, receipt)?
     } else if artifact_kind == "apple_m4_golden_token_canaries" {
         validate_apple_m4_golden_token_canaries_receipt(path, receipt)?
     } else if artifact_kind == "apple_m4_bitnet_eval_larger_corpus_decision" {
@@ -21837,6 +23060,8 @@ fn validate_mac_receipt_value(
         validate_apple_m4_benchmark_variance_receipt(path, receipt)?
     } else if artifact_kind == "apple_m4_benchmark_calibration" {
         validate_apple_m4_benchmark_calibration_receipt(path, receipt)?
+    } else if artifact_kind == APPLE_M3_AIR_BENCHMARK_CALIBRATION_ARTIFACT_KIND {
+        validate_apple_m3_benchmark_calibration_receipt(path, receipt)?
     } else if artifact_kind == "apple_m4_benchmark_preflight" {
         validate_apple_m4_benchmark_preflight_receipt(path, receipt)?
     } else if artifact_kind == "bitnet_apple_m4_benchmark_v1" {
@@ -22700,6 +23925,68 @@ fn validate_bitnet_mac_ask_failure_receipt(
         );
     }
     Ok((Some(1), Some(0)))
+}
+
+fn validate_apple_m3_bitnet_mac_ask_receipt(
+    path: &Path,
+    receipt: &serde_json::Value,
+) -> Result<(Option<usize>, Option<usize>)> {
+    require_exact_string_at(
+        path,
+        receipt,
+        &["artifact_kind"],
+        BITNET_APPLE_M3_AIR_MAC_ASK_ARTIFACT_KIND,
+    )?;
+    require_exact_string_at(path, receipt, &["operator_command"], "mac ask")?;
+    require_exact_string_at(path, receipt, &["requested_backend"], APPLE_M3_AIR_CPU_NEON)?;
+    require_exact_string_at(path, receipt, &["selected_backend"], APPLE_M3_AIR_CPU_NEON)?;
+    require_exact_string_at(path, receipt, &["runtime_api"], apple_m3_air::CPU_NEON_RUNTIME_API)?;
+    require_bool_at(path, receipt, &["fallback_used"], false)?;
+    require_exact_string_at(path, receipt, &["model_id"], BITNET_M4_MODEL_ID)?;
+    require_exact_string_at(path, receipt, &["model_family"], "bitnet")?;
+    require_exact_string_at(path, receipt, &["model", "family"], "bitnet")?;
+    require_exact_string_at(path, receipt, &["model", "sha256"], BITNET_M4_EXPECTED_MODEL_SHA256)?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["model", "loader_mode"],
+        bitnet_models::GgufLoaderMode::RealGguf.as_str(),
+    )?;
+    require_bool_at(path, receipt, &["model", "answer_ready_artifact_available"], true)?;
+    require_exact_string_at(path, receipt, &["model", "answer_ready", "state"], "answer_ready")?;
+    require_bool_at(path, receipt, &["tokenizer", "strict"], true)?;
+    require_exact_string_at(path, receipt, &["tokenizer", "pretokenizer_authority"], "llama-bpe")?;
+    require_exact_string_at(path, receipt, &["prompt_template"], BITNET_M4_PROMPT_TEMPLATE)?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["prompt_render", "template_family"],
+        BITNET_M4_PROMPT_TEMPLATE,
+    )?;
+    require_bool_at(
+        path,
+        receipt,
+        &["mac_bitnet_claim_boundary", "bitnet_one_shot_mac_ask"],
+        true,
+    )?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["mac_bitnet_claim_boundary", "requested_backend"],
+        APPLE_M3_AIR_CPU_NEON,
+    )?;
+    for field in [
+        "chat_enabled",
+        "serve_enabled",
+        "full_metal_inference_claimed",
+        "mpsgraph_inference_claimed",
+        "neural_engine_execution_claimed",
+        "qk256_apple_claimed",
+        "broad_performance_claim",
+    ] {
+        require_bool_at(path, receipt, &["mac_bitnet_claim_boundary", field], false)?;
+    }
+    validate_one_shot_receipt(path, receipt)
 }
 
 fn validate_bitnet_warm_session_failure_receipt(
@@ -24390,6 +25677,9 @@ fn require_apple_m4_route_state_matrix(path: &Path, receipt: &serde_json::Value)
     for state in ["enabled", "disabled_without_ready_gate", "batch_only", "unsupported"] {
         require_non_empty_string_at(path, matrix, &["state_contract", state])?;
     }
+    for class in ["interactive", "advisory", "batch", "diagnostic", "unsupported"] {
+        require_non_empty_string_at(path, matrix, &["operator_class_contract", class])?;
+    }
     require_non_empty_string_array_at(path, matrix, &["required_surfaces"])?;
 
     let rows = matrix["rows"]
@@ -24440,7 +25730,13 @@ fn require_apple_m4_route_state_matrix(path: &Path, receipt: &serde_json::Value)
         let operator_class = require_non_empty_string_at(path, row, &["operator_class"])?;
         if !matches!(
             operator_class,
-            "interactive_or_advisory_by_model" | "advisory" | "batch" | "disabled" | "unsupported"
+            "interactive_or_advisory_by_model"
+                | "interactive"
+                | "advisory"
+                | "batch"
+                | "diagnostic"
+                | "disabled"
+                | "unsupported"
         ) {
             anyhow::bail!(
                 "{} M4 route state matrix row {id} has unsupported operator_class {operator_class}",
@@ -26569,15 +27865,28 @@ fn validate_bitnet_eval_answer_corpus_receipt(
     receipt: &serde_json::Value,
     expected_artifact_kind: &str,
     expected_backend: &str,
+    expected_runtime_api: &str,
 ) -> Result<(Option<usize>, Option<usize>)> {
-    require_exact_string_at(path, receipt, &["schema_version"], "1.0.0")?;
+    let is_m3_local_answer_gate = expected_artifact_kind
+        == bitnet_receipts_core::BITNET_APPLE_M3_AIR_LOCAL_ANSWER_CORPUS_ARTIFACT_KIND;
+    // The M3 resident boundary checks its version together with the required
+    // prefill evidence. Other lanes and non-resident receipts stay at 1.0.0.
+    if !is_m3_local_answer_gate || receipt["resident_session"].is_null() {
+        require_exact_string_at(path, receipt, &["schema_version"], "1.0.0")?;
+    }
     require_exact_string_at(path, receipt, &["artifact_kind"], expected_artifact_kind)?;
     require_exact_string_at(path, receipt, &["model_family"], "bitnet")?;
     require_exact_string_at(path, receipt, &["prompt_template"], BITNET_M4_PROMPT_TEMPLATE)?;
 
     require_exact_string_at(path, receipt, &["model", "family"], "bitnet")?;
     require_exact_string_at(path, receipt, &["model", "sha256"], BITNET_M4_EXPECTED_MODEL_SHA256)?;
-    require_exact_string_at(path, receipt, &["model", "quant_format"], "I2_S")?;
+    let quant_format = receipt["model"]["quant_format"].as_str().unwrap_or_default();
+    if !matches!(quant_format, "I2_S" | "I2_S/QK256") {
+        anyhow::bail!(
+            "{} unsupported BitNet eval receipt model.quant_format; expected I2_S or I2_S/QK256, got {quant_format:?}",
+            path.display()
+        );
+    }
     require_bool_at(path, receipt, &["model", "answer_ready_artifact_available"], true)?;
     require_exact_string_at(path, receipt, &["model", "answer_ready", "state"], "answer_ready")?;
 
@@ -26597,11 +27906,16 @@ fn validate_bitnet_eval_answer_corpus_receipt(
     require_bool_at(path, receipt, &["tokenizer", "strict"], true)?;
 
     let corpus_name = require_non_empty_string_at(path, receipt, &["corpus", "name"])?;
-    if !BITNET_M4_EVAL_CORPUS_NAMES.contains(&corpus_name) {
+    let allowed_corpus_names: &[&str] = if is_m3_local_answer_gate {
+        &["strict-bitnet-answer-corpus-v1", "apple-m4-bitnet-eval-seeded-corpus"]
+    } else {
+        BITNET_M4_EVAL_CORPUS_NAMES
+    };
+    if !allowed_corpus_names.contains(&corpus_name) {
         anyhow::bail!(
             "{} BitNet eval receipt corpus.name must be one of {:?}, got {corpus_name:?}",
             path.display(),
-            BITNET_M4_EVAL_CORPUS_NAMES
+            allowed_corpus_names
         );
     }
     if let Some(corpus_id) = receipt["corpus"]["id"].as_str()
@@ -26637,13 +27951,22 @@ fn validate_bitnet_eval_answer_corpus_receipt(
         );
     }
 
-    require_bool_at(path, receipt, &["scoring_summary", "enabled"], true)?;
-    let scoring_total = require_u64_at(path, receipt, &["scoring_summary", "total"], true)?;
-    if scoring_total != quality_total {
-        anyhow::bail!(
-            "{} BitNet eval receipt scoring_summary.total must match quality_summary.total",
-            path.display()
-        );
+    if is_m3_local_answer_gate {
+        // The M3 receipt is an answer-gate proof. Its fixed corpus supplies
+        // per-case answer gates, not the M4 evaluation scorer contract.
+        require_bool_at(path, receipt, &["scoring_summary", "enabled"], false)?;
+        for field in ["total", "passed", "failed", "not_run"] {
+            require_u64_exact(path, receipt, &["scoring_summary", field], 0)?;
+        }
+    } else {
+        require_bool_at(path, receipt, &["scoring_summary", "enabled"], true)?;
+        let scoring_total = require_u64_at(path, receipt, &["scoring_summary", "total"], true)?;
+        if scoring_total != quality_total {
+            anyhow::bail!(
+                "{} BitNet eval receipt scoring_summary.total must match quality_summary.total",
+                path.display()
+            );
+        }
     }
 
     let task_family_summary =
@@ -26674,7 +27997,18 @@ fn validate_bitnet_eval_answer_corpus_receipt(
                 path.display()
             );
         }
-        if summary["scoring"]["enabled"].as_bool() != Some(true) {
+        let scoring_enabled = summary["scoring"]["enabled"].as_bool();
+        if is_m3_local_answer_gate {
+            if scoring_enabled != Some(false) {
+                anyhow::bail!(
+                    "{} BitNet M3 answer-gate receipt task_family_summary.{family}.scoring.enabled must be false",
+                    path.display()
+                );
+            }
+            for field in ["total", "passed", "failed", "not_run"] {
+                require_u64_exact(path, summary, &["scoring", field], 0)?;
+            }
+        } else if scoring_enabled != Some(true) {
             anyhow::bail!(
                 "{} BitNet eval receipt task_family_summary.{family}.scoring.enabled must be true",
                 path.display()
@@ -26760,11 +28094,11 @@ fn validate_bitnet_eval_answer_corpus_receipt(
         }
         if case["backend"]["requested_backend"].as_str() != Some(expected_backend)
             || case["backend"]["selected_backend"].as_str() != Some(expected_backend)
-            || case["backend"]["runtime_api"].as_str() != Some("cpu")
+            || case["backend"]["runtime_api"].as_str() != Some(expected_runtime_api)
             || case["backend"]["fallback_used"].as_bool() != Some(false)
         {
             anyhow::bail!(
-                "{} BitNet eval receipt case {index} ({case_label}) backend/fallback fields are not strict {expected_backend}",
+                "{} BitNet eval receipt case {index} ({case_label}) backend/fallback fields are not strict {expected_backend}/{expected_runtime_api}",
                 path.display(),
             );
         }
@@ -26839,7 +28173,7 @@ fn validate_apple_m3_bitnet_local_answer_boundary(
 ) -> Result<()> {
     require_exact_string_at(path, receipt, &["requested_backend"], APPLE_M3_AIR_CPU_NEON)?;
     require_exact_string_at(path, receipt, &["selected_backend"], APPLE_M3_AIR_CPU_NEON)?;
-    require_exact_string_at(path, receipt, &["runtime_api"], "cpu")?;
+    require_exact_string_at(path, receipt, &["runtime_api"], apple_m3_air::CPU_NEON_RUNTIME_API)?;
     require_bool_at(path, receipt, &["fallback_used"], false)?;
     require_exact_string_at(path, receipt, &["backend_lane"], "apple_m3_air_cpu_neon")?;
     require_exact_string_at(
@@ -26876,6 +28210,52 @@ fn validate_apple_m3_bitnet_local_answer_boundary(
         "broad_performance_claimed",
     ] {
         require_bool_at(path, receipt, &["claim_boundary", claim], false)?;
+    }
+    if !receipt["resident_session"].is_null() {
+        require_bool_at(path, receipt, &["resident_session", "enabled"], true)?;
+        require_u64_exact(path, receipt, &["resident_session", "model_load_count"], 1)?;
+        require_u64_exact(path, receipt, &["resident_session", "tokenizer_load_count"], 1)?;
+        let case_count = require_u64_at(path, receipt, &["resident_session", "case_count"], true)?;
+        if case_count != receipt["cases"].as_array().map(Vec::len).unwrap_or_default() as u64 {
+            anyhow::bail!(
+                "{} M3 resident-session case_count must match cases length",
+                path.display()
+            );
+        }
+        require_exact_string_at(
+            path,
+            receipt,
+            &["resident_session", "kv_cache_reuse_policy"],
+            "recreated_per_case_for_prompt_isolation",
+        )?;
+        require_exact_string_at(
+            path,
+            receipt,
+            &["resident_session", "timeout_enforcement"],
+            "post_completion_observation",
+        )?;
+        let cases = receipt["cases"].as_array().ok_or_else(|| {
+            anyhow!("{} M3 resident-session receipt cases must be an array", path.display())
+        })?;
+        m3_resident::observed_prefill(receipt, cases)?;
+        for (index, case) in cases.iter().enumerate() {
+            require_bool_at(path, case, &["resident_session", "enabled"], true)?;
+            require_u64_exact(path, case, &["resident_session", "case_index"], index as u64)?;
+            require_bool_at(path, case, &["resident_session", "model_loaded_once"], true)?;
+            require_bool_at(path, case, &["resident_session", "tokenizer_loaded_once"], true)?;
+            require_exact_string_at(
+                path,
+                case,
+                &["resident_session", "kv_cache_reuse_policy"],
+                "recreated_per_case_for_prompt_isolation",
+            )?;
+            require_exact_string_at(
+                path,
+                case,
+                &["resident_session", "timeout_enforcement"],
+                "post_completion_observation",
+            )?;
+        }
     }
 
     Ok(())
@@ -28424,6 +29804,132 @@ fn validate_apple_m4_benchmark_calibration_receipt(
     require_bool_at(path, receipt, &["claim_boundary", "broad_performance_claim"], false)?;
     require_bool_at(path, receipt, &["claim_boundary", "speedup_claim"], false)?;
 
+    Ok((Some(0), Some(0)))
+}
+
+fn validate_apple_m3_benchmark_calibration_receipt(
+    path: &Path,
+    receipt: &serde_json::Value,
+) -> Result<(Option<usize>, Option<usize>)> {
+    require_exact_string_at(path, receipt, &["schema_version"], "1.0.0")?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["artifact_kind"],
+        APPLE_M3_AIR_BENCHMARK_CALIBRATION_ARTIFACT_KIND,
+    )?;
+    require_exact_string_at(path, receipt, &["operator_command"], "mac benchmark --calibrate")?;
+    require_exact_string_at(path, receipt, &["requested_backend"], APPLE_M3_AIR_CPU_NEON)?;
+    require_exact_string_at(path, receipt, &["selected_backend"], APPLE_M3_AIR_CPU_NEON)?;
+    require_exact_string_at(path, receipt, &["runtime_api"], apple_m3_air::CPU_NEON_RUNTIME_API)?;
+    require_bool_at(path, receipt, &["fallback_used"], false)?;
+    require_exact_string_at(path, receipt, &["machine", "id"], "apple-m3-macbook-air")?;
+    require_exact_string_at(path, receipt, &["machine", "expected_soc"], "apple-m3")?;
+    require_non_empty_string_at(path, receipt, &["model", "id"])?;
+    let model_sha = require_non_empty_string_at(path, receipt, &["model", "sha256"])?;
+    if !is_sha256_hex(model_sha) {
+        anyhow::bail!(
+            "{} M3 benchmark calibration model.sha256 must be a SHA256 hex digest",
+            path.display()
+        );
+    }
+    require_non_empty_string_at(path, receipt, &["model", "architecture"])?;
+    require_non_empty_string_at(path, receipt, &["model", "quantization"])?;
+    require_non_empty_string_at(path, receipt, &["tokenizer", "authority"])?;
+    require_exact_string_at(path, receipt, &["calibration", "contract_version"], "1.0.0")?;
+    for field in ["live_model_run", "model_inference_timing", "model_speed_claimed"] {
+        require_bool_at(path, receipt, &["calibration", field], false)?;
+    }
+    require_bool_at(path, receipt, &["calibration", "synthetic_timing_result_recorded"], true)?;
+    require_exact_string_at(
+        path,
+        receipt,
+        &["calibration", "clock", "source"],
+        "std::time::Instant",
+    )?;
+    require_bool_at(path, receipt, &["calibration", "clock", "monotonic"], true)?;
+    validate_benchmark_stat_object(
+        path,
+        receipt,
+        &["calibration", "clock", "resolution_ns"],
+        false,
+    )?;
+    for field in ["timer_pair_overhead_ns", "fixture_dispatch_overhead_ns"] {
+        validate_benchmark_stat_object(
+            path,
+            receipt,
+            &["calibration", "runner_overhead", field],
+            false,
+        )?;
+    }
+    let invalid_reasons = json_value_at(receipt, &["calibration", "invalid_comparison_reasons"])
+        .as_array()
+        .ok_or_else(|| {
+            anyhow!(
+                "{} M3 benchmark calibration invalid_comparison_reasons must be an array",
+                path.display()
+            )
+        })?;
+    let readiness =
+        require_non_empty_string_at(path, receipt, &["comparison_readiness", "status"])?;
+    if !matches!(readiness, "calibrated" | "invalid_for_comparison") {
+        anyhow::bail!(
+            "{} M3 benchmark calibration comparison_readiness.status is invalid",
+            path.display()
+        );
+    }
+    let comparison_reasons = json_value_at(
+        receipt,
+        &["comparison_readiness", "invalid_comparison_reasons"],
+    )
+    .as_array()
+    .ok_or_else(|| {
+        anyhow!(
+            "{} M3 benchmark calibration comparison invalid_comparison_reasons must be an array",
+            path.display()
+        )
+    })?;
+    if comparison_reasons != invalid_reasons {
+        anyhow::bail!(
+            "{} M3 benchmark calibration comparison reasons must match calibration reasons",
+            path.display()
+        );
+    }
+    if receipt["comparison_readiness"]["can_compare_timing"].as_bool()
+        != Some(invalid_reasons.is_empty())
+    {
+        anyhow::bail!(
+            "{} M3 benchmark calibration can_compare_timing must match invalid reasons",
+            path.display()
+        );
+    }
+    if (readiness == "calibrated") != invalid_reasons.is_empty() {
+        anyhow::bail!(
+            "{} M3 benchmark calibration readiness must match invalid reasons",
+            path.display()
+        );
+    }
+    for field in [
+        "live_model_run",
+        "model_inference_timing",
+        "model_speed_claimed",
+        "bitnet_evidence",
+        "bitnet_quality_claimed",
+        "chat_enabled",
+        "serve_enabled",
+        "full_metal_inference_claimed",
+        "mpsgraph_inference_claimed",
+        "neural_engine_execution_claimed",
+        "qk256_apple_claimed",
+        "broad_performance_claim",
+        "speedup_claim",
+    ] {
+        require_bool_at(path, receipt, &["claim_boundary", field], false)?;
+    }
+    require_bool_at(path, receipt, &["claim_boundary", "benchmark_calibration_only"], true)?;
+    require_bool_at(path, receipt, &["claim_boundary", "synthetic_timing_only"], true)?;
+    require_bool_at(path, receipt, &["claim_boundary", "dense_slm_only"], true)?;
+    require_bool_at(path, receipt, &["claim_boundary", "macbook_evidence"], true)?;
     Ok((Some(0), Some(0)))
 }
 
@@ -31413,7 +32919,7 @@ mod tests {
 
         let err = mac_receipt_validation_error("m3-accuracy.json", &receipt);
 
-        assert!(err.contains("QK256 on Apple Silicon"), "got: {err}");
+        assert!(err.contains("claims ") && err.contains("Apple Silicon"), "got: {err}");
     }
 
     #[tokio::test]
@@ -31475,6 +32981,375 @@ mod tests {
         assert_eq!(summary.prompt_count, Some(2));
         assert_eq!(summary.generated_tokens, Some(3));
         Ok(())
+    }
+
+    #[test]
+    fn apple_m3_bitnet_receipts_check_accepts_resident_answer_corpus()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut receipt = test_apple_m3_bitnet_local_answer_corpus_receipt();
+        receipt["resident_session"] = serde_json::json!({
+            "enabled": true,
+            "model_load_count": 1,
+            "tokenizer_load_count": 1,
+            "case_count": 2,
+            "kv_cache_reuse_policy": "recreated_per_case_for_prompt_isolation",
+            "timeout_enforcement": "post_completion_observation",
+        });
+        let cases = receipt["cases"].as_array_mut().ok_or("cases must be an array")?;
+        for (index, case) in cases.iter_mut().enumerate() {
+            case["resident_session"] = serde_json::json!({
+                "enabled": true,
+                "case_index": index,
+                "model_loaded_once": true,
+                "tokenizer_loaded_once": true,
+                "kv_cache_reuse_policy": "recreated_per_case_for_prompt_isolation",
+                "timeout_enforcement": "post_completion_observation",
+            });
+        }
+
+        validate_mac_receipt_value(Path::new("m3-bitnet-resident-answer.json"), &receipt)?;
+        Ok(())
+    }
+
+    const M3_COLD_RECEIPT: &[u8] = include_bytes!(
+        "../../../ci/hardware/apple-silicon-macbook/2026-05-12/m3-air/microsoft-2b-bitnet-local-answer.json"
+    );
+
+    pub(super) fn test_m3_resident_scorecard_pair() -> Result<(serde_json::Value, serde_json::Value)>
+    {
+        let baseline: serde_json::Value = serde_json::from_slice(M3_COLD_RECEIPT)?;
+        let mut resident = baseline.clone();
+        resident["resident_session"] = serde_json::json!({
+            "enabled": true,
+            "cargo_profile_family": "release",
+            "model_load_count": 1,
+            "tokenizer_load_count": 1,
+            "case_count": 5,
+            "model_load_ms": 8_900.0,
+            "tokenizer_load_ms": 200.0,
+            "case_generation_total_ms": 53_077.0,
+            "total_wall_ms": 63_000.0,
+            "kv_cache_reuse_policy": "recreated_per_case_for_prompt_isolation",
+            "timeout_enforcement": "post_completion_observation",
+        });
+        for (index, case) in
+            resident["cases"].as_array_mut().context("missing cold cases")?.iter_mut().enumerate()
+        {
+            case["tokenizer"]["authority"] = baseline["tokenizer"]["authority"].clone();
+            case["timing"]["model_load_ms"] = if index == 0 { 8_900.0 } else { 0.0 }.into();
+            case["timing"]["tokenizer_load_ms"] = if index == 0 { 200.0 } else { 0.0 }.into();
+            case["timing"]["total_ms"] = case["latency"]["total_ms"].clone();
+            case["prompt_prefill"]["duration_ms"] = case["timing"]["prefill_ms"].clone();
+            case["latency"]["cmd_to_first_ms"] = case["timing"]["first_token_ms"].clone();
+            case["latency"]["decode_first_ms"] = case["timing"]["first_token_ms"].clone();
+            // The cold CLI reports a different decode rate. Model the resident producer,
+            // which includes the first generated token and times the whole decode loop.
+            let total = case["timing"]["total_ms"].as_f64().context("missing case duration")?;
+            let prefill = case["timing"]["prefill_ms"].as_f64().context("missing prefill")?;
+            let tokenize = case["timing"]["tokenize_ms"].as_f64().context("missing tokenize")?;
+            let decode = total - tokenize - prefill - 1.0;
+            case["timing"]["decode_total_ms"] = decode.into();
+            case["timing"]["decode_steady_state_tok_s"] =
+                (M3_SCORECARD_CASES[index].2.len() as f64 * 1000.0 / decode).into();
+            case["resident_session"] = serde_json::json!({
+                "enabled": true,
+                "cargo_profile_family": "release",
+                "case_index": index,
+                "model_loaded_once": true,
+                "tokenizer_loaded_once": true,
+                "kv_cache_reuse_policy": "recreated_per_case_for_prompt_isolation",
+                "timeout_enforcement": "post_completion_observation",
+            });
+        }
+        Ok((resident, baseline))
+    }
+
+    pub(super) fn test_m3_scorecard(resident: &serde_json::Value) -> Result<serde_json::Value> {
+        build_m3_resident_scorecard(
+            Path::new("resident.json"),
+            &serde_json::to_vec(resident)?,
+            M3_COLD_RECEIPT,
+        )
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_round_trip() -> Result<()> {
+        let (mut resident, _) = test_m3_resident_scorecard_pair()?;
+        for (wall_ms, change, ratio) in
+            [(63_000.0, 24.006, 1.316), (82_901.0, 0.0, 1.0), (91_000.0, -9.769, 0.911)]
+        {
+            resident["resident_session"]["total_wall_ms"] = wall_ms.into();
+            let scorecard = test_m3_scorecard(&resident)?;
+            assert_eq!(scorecard["timing"]["wall_time_improvement_pct"], change);
+            assert_eq!(scorecard["timing"]["wall_time_speedup"], ratio);
+            let parsed = serde_json::from_slice(&serde_json::to_vec_pretty(&scorecard)?)?;
+            let summary = validate_mac_receipt_value(Path::new("scorecard.json"), &parsed)?;
+            assert_eq!(summary.prompt_count, Some(5));
+            assert_eq!(summary.generated_tokens, Some(14));
+            assert!(summary.passed);
+            let markdown = render_m3_resident_scorecard(Path::new("scorecard.json"), &parsed)?;
+            assert!(markdown.contains("capital_france") && markdown.contains("Paris"));
+            assert!(markdown.contains(M3_RESIDENT_SCORECARD_BASELINE_SHA256));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_command_requires_local_artifacts() -> Result<()> {
+        use clap::{Args, FromArgMatches};
+        let (resident, _) = test_m3_resident_scorecard_pair()?;
+        let parsed = test_m3_scorecard(&resident)?;
+        let command = parsed["setup_build_friction"]["measured_run_command"]
+            .as_str()
+            .context("missing measured command")?;
+        let (_, args) = command.split_once(" -- ").context("missing cargo argument separator")?;
+        assert_eq!(args.split_whitespace().next(), Some("answer-corpus"));
+        let matches = AnswerCorpusCommand::augment_args(clap::Command::new("answer-corpus"))
+            .try_get_matches_from(args.split_whitespace())?;
+        let run = AnswerCorpusCommand::from_arg_matches(&matches)?;
+        assert!(run.resident_session && run.fail_on_quality && run.tokenizer.is_some());
+        assert_eq!(run.device.as_deref(), Some(APPLE_M3_AIR_CPU_NEON));
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_rejects_edited_results() -> Result<()> {
+        use serde_json::json;
+        let (resident, _) = test_m3_resident_scorecard_pair()?;
+        let valid = test_m3_scorecard(&resident)?;
+        let path = Path::new("scorecard.json");
+        validate_mac_receipt_value(path, &valid)?;
+        for (field, value) in [
+            ("/timing/cold_full_corpus_wall_ms", json!(90_000.0)),
+            ("/timing/resident_full_corpus_wall_ms", json!(60_000.0)),
+            ("/timing/wall_time_speedup", json!(25.0)),
+            ("/timing/wall_time_improvement_pct", json!(85.0)),
+            ("/timing/resident/prefill_ms/mean", json!(1.0)),
+            ("/timing/resident/model_load_ms/total", json!(9_000_000.0)),
+            ("/timing/resident/tokenizer_load_ms/min", json!(1.0)),
+            ("/timing/cold/model_load_ms/min", json!(null)),
+            ("/timing/cold", json!(null)),
+            ("/identity/fallback_used", json!(true)),
+            ("/setup_build_friction/measured_run_command", json!("")),
+            ("/setup_build_friction/build_measurement_status", json!(null)),
+            ("/memory/bytes", json!(1000)),
+            ("/next_optimization_target/comparator", json!(null)),
+            ("/per_case/0/answer", json!("3")),
+            ("/per_case/0/generated_token_ids", json!([19])),
+            ("/per_case/0/generated_token_ids", json!([19, 19])),
+            ("/per_case/0/generated_token_ids", json!([128009, 19])),
+            ("/per_case/0/generated_token_ids", json!(["19", 128009])),
+        ] {
+            let mut altered = valid.clone();
+            *altered.pointer_mut(field).context("missing scorecard field")? = value;
+            assert!(validate_mac_receipt_value(path, &altered).is_err(), "accepted {field}");
+        }
+        // A self-consistent ratio is still impossible if the wall time is below the loads.
+        let mut altered = valid;
+        altered["timing"]["resident_full_corpus_wall_ms"] = json!(1.0);
+        altered["timing"]["wall_time_speedup"] = json!(82_901.0);
+        altered["timing"]["wall_time_improvement_pct"] = json!(99.999);
+        let err = validate_mac_receipt_value(path, &altered)
+            .err()
+            .context("accepted impossible wall time")?;
+        assert!(err.to_string().contains("wall time cannot cover"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_uses_producer_build_profile() -> Result<()> {
+        let (mut resident, _) = test_m3_resident_scorecard_pair()?;
+        let path = Path::new("scorecard.json");
+        let profile = "build_profile_for_measured_run";
+        let mut scorecard = test_m3_scorecard(&resident)?;
+        assert_eq!(scorecard["setup_build_friction"][profile], "release");
+        assert!(render_m3_resident_scorecard(path, &scorecard)?.contains("release profile family"));
+        scorecard["setup_build_friction"][profile] = "debug".into();
+        assert!(validate_mac_receipt_value(path, &scorecard).is_err());
+
+        resident["resident_session"]["cargo_profile_family"] = "debug".into();
+        for case in resident["cases"].as_array_mut().context("missing cases")? {
+            case["resident_session"]["cargo_profile_family"] = "debug".into();
+        }
+        assert!(test_m3_scorecard(&resident).is_err());
+
+        // Only receipts with no build metadata anywhere get the legacy treatment.
+        resident["resident_session"]
+            .as_object_mut()
+            .context("session")?
+            .remove("cargo_profile_family");
+        assert!(test_m3_scorecard(&resident).is_err());
+        for case in resident["cases"].as_array_mut().context("missing cases")? {
+            case["resident_session"]
+                .as_object_mut()
+                .context("case session")?
+                .remove("cargo_profile_family");
+        }
+        let legacy = test_m3_scorecard(&resident)?;
+        validate_mac_receipt_value(path, &legacy)?;
+        assert_eq!(legacy["setup_build_friction"][profile], M3_UNRECORDED_PROFILE);
+        assert!(render_m3_resident_scorecard(path, &legacy)?.contains("does not record"));
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_accounts_for_tokenization_before_first_token() -> Result<()> {
+        let (resident, _) = test_m3_resident_scorecard_pair()?;
+        let path = Path::new("resident.json");
+        let mut case = resident["cases"][0].clone();
+        let prefill = case["timing"]["prefill_ms"].as_f64().context("prefill")?;
+        let first_ms = prefill.floor();
+        for key in ["cmd_to_first_ms", "decode_first_ms"] {
+            case["latency"][key] = first_ms.into();
+        }
+        case["timing"]["first_token_ms"] = first_ms.into();
+        case["timing"]["tokenize_ms"] = 0.0.into();
+        m3_resident_case_duration(path, &case)?;
+        case["timing"]["tokenize_ms"] = 1.0.into();
+        assert!(m3_resident_case_duration(path, &case).is_err());
+
+        let mut case = resident["cases"][0].clone();
+        // Tokenization still fits before the first token but exceeds the case budget.
+        case["timing"]["tokenize_ms"] = 5.0.into();
+        assert!(m3_resident_case_duration(path, &case).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_rejects_impossible_cold_load_extremes() -> Result<()> {
+        let (resident, _) = test_m3_resident_scorecard_pair()?;
+        let mut scorecard = test_m3_scorecard(&resident)?;
+        for (min, max) in [(19.0, 90.0), (1.0, 21.0)] {
+            scorecard["timing"]["cold"]["model_load_ms"] =
+                serde_json::json!({ "min": min, "max": max, "total": 100.0, "mean": 20.0 });
+            let err = validate_mac_receipt_value(Path::new("scorecard.json"), &scorecard)
+                .err()
+                .context("accepted impossible cold loads")?;
+            assert!(err.to_string().contains("cold model_load_ms"), "{err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_rejects_inconsistent_sources() -> Result<()> {
+        use serde_json::json;
+        let (resident, _) = test_m3_resident_scorecard_pair()?;
+        test_m3_scorecard(&resident)?;
+        for (field, value) in [
+            ("/backend/fallback_used", json!(true)),
+            ("/generation/mode", json!("sampling")),
+            ("/cases/0/tokenizer/authority/sha256", json!("wrong")),
+            ("/cases/0/resident_session/cargo_profile_family", json!("debug")),
+            ("/resident_session/cargo_profile_family", json!(null)),
+            ("/cases/0/token_ids/prompt/0", json!(1234)),
+            ("/cases/0/tokens/prompt_ids/0", json!(1234)),
+            ("/cases/0/quality/failed_rules", json!(["timeout"])),
+            ("/cases/0/timing/model_load_ms", json!(0.0)),
+            ("/cases/1/timing/tokenizer_load_ms", json!(12.0)),
+            ("/resident_session/total_wall_ms", json!(0.5)),
+            ("/resident_session/case_generation_total_ms", json!(0.5)),
+            ("/cases/0/tokens/generated_ids/0", json!(999)),
+            ("/cases/0/timing/prefill_ms", json!(1.0)),
+            ("/cases/0/prompt_prefill/duration_ms", json!(1.0)),
+            ("/cases/0/timing/tokenize_ms", json!(-1.0)),
+            ("/cases/0/timing/tokenize_ms", json!(null)),
+            ("/cases/0/timing/tokenize_ms", json!(99_000.0)),
+            ("/cases/0/latency/cmd_to_first_ms", json!(1.0)),
+            ("/cases/0/latency/total_ms", json!(1.0)),
+            ("/cases/0/timing/prefill_ms", json!(99_000.0)),
+            ("/cases/0/timing/first_token_ms", json!(1.0)),
+            ("/cases/0/timing/decode_steady_state_tok_s", json!(10_000.0)),
+        ] {
+            let mut altered = resident.clone();
+            *altered.pointer_mut(field).context("missing resident field")? = value;
+            assert!(test_m3_scorecard(&altered).is_err(), "accepted {field}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_accepts_exact_five_case_parity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (resident, baseline) = test_m3_resident_scorecard_pair()?;
+
+        validate_apple_m3_bitnet_local_answer_boundary(Path::new("resident.json"), &resident)?;
+        validate_m3_scorecard_pair(
+            Path::new("resident.json"),
+            &resident,
+            Path::new("baseline.json"),
+            &baseline,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_rejects_generated_token_drift() -> Result<()> {
+        let (mut resident, baseline) = test_m3_resident_scorecard_pair()?;
+        resident["cases"][0]["token_ids"]["generated"] = serde_json::json!([999]);
+
+        let err = validate_m3_scorecard_pair(
+            Path::new("resident.json"),
+            &resident,
+            Path::new("baseline.json"),
+            &baseline,
+        )
+        .expect_err("token drift must fail closed")
+        .to_string();
+
+        assert!(err.contains("generated token IDs do not match baseline"), "got: {err}");
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_rejects_load_accounting_drift() -> Result<()> {
+        let (mut resident, _baseline) = test_m3_resident_scorecard_pair()?;
+        resident["resident_session"]["model_load_count"] = serde_json::json!(2);
+
+        let err =
+            validate_apple_m3_bitnet_local_answer_boundary(Path::new("resident.json"), &resident)
+                .expect_err("resident load drift must fail closed")
+                .to_string();
+
+        assert!(err.contains("model_load_count must be 1"), "got: {err}");
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_resident_scorecard_rejects_model_identity_drift() -> Result<()> {
+        let (mut resident, baseline) = test_m3_resident_scorecard_pair()?;
+        resident["model"]["sha256"] = serde_json::json!("different-model");
+
+        let err = validate_m3_scorecard_pair(
+            Path::new("resident.json"),
+            &resident,
+            Path::new("baseline.json"),
+            &baseline,
+        )
+        .expect_err("model identity drift must fail closed")
+        .to_string();
+
+        assert!(err.contains("model.sha256 does not match"), "got: {err}");
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_bitnet_receipts_check_accepts_i2s_qk256_format()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut receipt = test_apple_m3_bitnet_local_answer_corpus_receipt();
+        receipt["model"]["quant_format"] = serde_json::json!("I2_S/QK256");
+
+        validate_mac_receipt_value(Path::new("m3-bitnet-local-answer.json"), &receipt)?;
+        Ok(())
+    }
+
+    #[test]
+    fn apple_m3_bitnet_receipts_check_rejects_scored_answer_gate() {
+        let mut receipt = test_apple_m3_bitnet_local_answer_corpus_receipt();
+        receipt["scoring_summary"]["enabled"] = serde_json::json!(true);
+
+        let err = mac_receipt_validation_error("m3-bitnet-local-answer.json", &receipt);
+
+        assert!(err.contains("scoring_summary.enabled must be false"), "got: {err}");
     }
 
     #[test]
@@ -32790,9 +34665,21 @@ mod tests {
         );
         receipt["requested_backend"] = serde_json::json!(APPLE_M3_AIR_CPU_NEON);
         receipt["selected_backend"] = serde_json::json!(APPLE_M3_AIR_CPU_NEON);
-        receipt["runtime_api"] = serde_json::json!("cpu");
+        receipt["runtime_api"] = serde_json::json!(apple_m3_air::CPU_NEON_RUNTIME_API);
         receipt["fallback_used"] = serde_json::json!(false);
         receipt["backend_lane"] = serde_json::json!("apple_m3_air_cpu_neon");
+        receipt["corpus"]["id"] = serde_json::json!("strict-bitnet-answer-corpus-v1");
+        receipt["corpus"]["name"] = serde_json::json!("strict-bitnet-answer-corpus-v1");
+        receipt["scoring_summary"] = serde_json::json!({
+            "enabled": false,
+            "total": 0,
+            "passed": 0,
+            "failed": 0,
+            "not_run": 0,
+            "kinds": [],
+            "failure_taxonomy": {},
+            "failure_categories": {},
+        });
         receipt["model"]["repo"] = serde_json::json!("microsoft/bitnet-b1.58-2B-4T-gguf");
         receipt["model"]["file"] = serde_json::json!("ggml-model-i2_s.gguf");
         receipt["claim_boundary"] = serde_json::json!({
@@ -32810,8 +34697,21 @@ mod tests {
             for case in cases {
                 case["backend"]["requested_backend"] = serde_json::json!(APPLE_M3_AIR_CPU_NEON);
                 case["backend"]["selected_backend"] = serde_json::json!(APPLE_M3_AIR_CPU_NEON);
-                case["backend"]["runtime_api"] = serde_json::json!("cpu");
+                case["backend"]["runtime_api"] =
+                    serde_json::json!(apple_m3_air::CPU_NEON_RUNTIME_API);
                 case["backend"]["fallback_used"] = serde_json::json!(false);
+            }
+        }
+        if let Some(summaries) = receipt["task_family_summary"].as_object_mut() {
+            for summary in summaries.values_mut() {
+                summary["scoring"] = serde_json::json!({
+                    "enabled": false,
+                    "total": 0,
+                    "passed": 0,
+                    "failed": 0,
+                    "not_run": 0,
+                    "kinds": [],
+                });
             }
         }
         receipt
@@ -33526,9 +35426,11 @@ mod tests {
 
         assert_eq!(matrix["work_item"], "M4-ROUTE-MATRIX-001");
         assert_eq!(matrix["live_model_run"], false);
+        assert_eq!(matrix["model_download"], false);
         assert_eq!(matrix["claim_boundary"]["does_not_enable_disabled_routes"], true);
         assert_eq!(matrix["claim_boundary"]["bitnet_chat_enabled_by_default"], false);
         assert_eq!(matrix["claim_boundary"]["bitnet_serve_enabled_by_default"], false);
+        assert!(matrix["operator_class_contract"]["diagnostic"].is_string());
         assert!(rows.iter().any(|row| {
             row["id"] == "dense_slm.serve"
                 && row["state"] == "enabled"
@@ -33550,12 +35452,23 @@ mod tests {
         assert!(rows.iter().any(|row| {
             row["id"] == "apple_m4.full_metal"
                 && row["state"] == "unsupported"
+                && row["operator_class"] == "diagnostic"
                 && row["evidence_items"].as_array().is_some_and(|items| items.is_empty())
         }));
 
         let receipt = serde_json::json!({ "route_state_matrix": matrix });
         require_apple_m4_route_state_matrix(Path::new("route-state-matrix.json"), &receipt)?;
         Ok(())
+    }
+
+    #[test]
+    fn benchmark_stats_record_numeric_timing_variance() {
+        let stats = benchmark_stat_json(&[1.0, 3.0]);
+        assert_eq!(stats["count"], 2);
+        assert_eq!(stats["min"], 1.0);
+        assert_eq!(stats["max"], 3.0);
+        assert_eq!(stats["stddev"], 1.0);
+        assert_eq!(stats["cv_pct"], 50.0);
     }
 
     #[test]
@@ -33634,7 +35547,7 @@ mod tests {
             .as_array()
             .ok_or_else(|| std::io::Error::other("model rows"))?;
         assert!(rows.iter().any(|row| {
-            row["id"] == "qwen2.5-1.5b-instruct-q4_k_m" && row["state"] == "supported"
+            row["id"] == "qwen2.5-1.5b-instruct-q4_k_m" && row["state"] == "supported-non-default"
         }));
         assert!(rows.iter().any(|row| {
             row["id"] == "microsoft-bitnet-b1.58-2B-4T-i2s"

@@ -85,26 +85,32 @@ artifacts to separate strict proof items.
 | M3MBA-024 | merged | #1534 records secondary BitNet artifact authority/storage preflight before any new large download. |
 | M3MBA-025 | merged | #1537 aligns accepted M3 artifact metadata with the separate M4 strict-proof checklist without manufacturing M4 proof. |
 | M3MBA-026 | merged | #1540 seeds the next M3 excellence queue after M3MBA-025 so runtime and proof work resumes from concrete PR-sized items. |
-| M3MBA-027 | ready | Split the M3 Air host/profile/backend-label contract into a single-responsibility shared device-model surface. |
-| M3MBA-028 | ready | Add compact Linux synthetic CI guards for M3 receipt/profile invariants without live Mac model work. |
-| M3MBA-029 | ready | Record or block bounded M3 Air dense SLM accuracy receipts with exact model/tokenizer/backend context. |
+| M3MBA-027 | merged | Split the M3 Air host/profile/backend-label contract into a single-responsibility shared device-model surface. |
+| M3MBA-028 | merged | Add compact Linux synthetic CI guards for M3 receipt/profile invariants without live Mac model work. |
+| M3MBA-029 | blocked | Dense SLM accuracy remains blocked on the recorded receipt-path gap. |
 | M3MBA-030 | ready | Record completed-run M3 Air dense SLM TTFT and throughput actuals for the bounded performance profile. |
-| M3MBA-031 | in_progress | Prepare the strict M3 Air BitNet CPU/NEON local-answer proof surface with synthetic receipt gates. |
-| M3MBA-032 | ready | Run or block the accepted Microsoft 2B I2_S artifact on the M3 Air CPU/NEON BitNet receipt path. |
-| M3MBA-033 | ready | Use completed M3 Air SLM and BitNet receipts to name the smallest measured CPU/NEON optimization PR. |
-| M3MBA-034 | ready | Enable or explicitly block exact-profile M3 Air `mac ask` and `mac benchmark` surfaces after receipts exist. |
-| M3MBA-035 | ready | Implement the first measured M3 Air CPU/NEON optimization target with before/after or parity evidence. |
+| M3MBA-031 | merged | #1573 prepared the strict M3 Air BitNet CPU/NEON local-answer proof surface with synthetic receipt gates. |
+| M3MBA-032 | merged | The accepted Microsoft 2B I2_S artifact has strict M3 CPU/NEON local-answer evidence. |
+| M3MBA-033 | merged | Completed receipts named resident model/tokenizer reuse as the smallest measured BitNet follow-up. |
+| M3MBA-034 | blocked | Exact-profile ask/benchmark remains blocked where wrappers cannot preserve the receipt contract. |
+| M3MBA-035 | merged | #1711 landed resident reuse with exact five-case text/token-ID parity, strict tokenizer identity, one model/tokenizer load, and a 25.9% local full-corpus wall-time reduction. |
+| M3MBA-038 | merged | #1747 added the local resident scorecard. #1956 corrected the run command and verified the timing, answers and ordered token IDs. |
+| M3MBA-036 | merged | Repaired the strict M3 BitNet local-answer command and receipt runtime-identity contract. |
+| M3MBA-037 | merged | Repaired exact-profile wrapper handling without weakening the M3 receipt boundary. |
+| M3MBA-039 | merged | #1959 added `mac m3-resident-run` and verified the sequential and batched prefill paths with the same M3 Air release binary. |
 
-Current focus: `M3MBA-031` is in progress. The lane is preparing the strict M3
-Air BitNet CPU/NEON local-answer proof surface before any new live BitNet claim.
-The M4 Apple Silicon work is useful reference implementation context, but M3
-uses its own artifact kind, backend label, claim boundary, and receipt gates.
-records dense SLM accuracy and performance receipts, prepares and runs strict
-M3 BitNet CPU/NEON proof, and then enables or blocks exact-profile M3
-ask/benchmark surfaces before turning completed receipts into a measured
-CPU/NEON optimization target.
-The Microsoft 2B I2_S artifact is accepted only for the recorded M3 Air
-BitNet.cpp reference-runner context until the new M3 BitNet receipt items pass.
+The [resident scorecard](../../../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md)
+checks the exact M3 Air CPU/NEON corpus introduced in #1711. #1747 added the
+local renderer and #1956 repaired the run command and validation. All five
+answers and 14 generated token IDs matched the cold reference with one model
+load, one tokenizer load, a fresh KV cache per case and `fallback=false`.
+
+[M3MBA-039](https://github.com/EffortlessMetrics/bitnet-rs-swarm/pull/1959)
+compared prompt prefill on the same five cases. Batching processed 69
+prefix tokens in five forward calls, down from 69. Both modes reproduced
+the five answers and all 14 generated token IDs. The [timing comparison](../../../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md#measured-prefill-comparison)
+records concurrent host activity and separates operation counts from latency.
+
 `M3MBA-006` and `M3MBA-007` remain blocked because the official 1bitLLM
 repositories do not expose the GGUF artifacts required by their command shapes.
 Accuracy, performance, BitNet, and CPU/NEON work remain scoped to the exact
@@ -121,7 +127,7 @@ M3 Air host/profile contract instead of broad Apple Silicon claims.
 | Cross-lane synthesis | M3MBA-009 | Compare M3 dense SLM behavior against M4 and SLM CPU evidence without broad claims. | Synthesis report naming comparable receipts and non-comparable gaps. |
 | Strict-proof handoff | M3MBA-008 | Convert accepted artifact evidence into separate M4 proof work. | Handoff report only; no manufactured M4 receipt. |
 | Post-handoff execution | M3MBA-019, M3MBA-020, M3MBA-021, M3MBA-022, M3MBA-023, M3MBA-024, M3MBA-025 | Keep the M3 Air lane moving after the Microsoft 2B handoff with explicit device-model, accuracy, performance, artifact-unblock, and M4 handoff alignment tracks. | Updated roadmap, concrete follow-on item boundaries, and later receipt-backed implementation PRs; no manufactured runtime claim. |
-| M3 excellence execution | M3MBA-026, M3MBA-027, M3MBA-028, M3MBA-029, M3MBA-030, M3MBA-031, M3MBA-032, M3MBA-033, M3MBA-034, M3MBA-035 | Turn the M3 Air into a leading local device through SRP device modeling, compact synthetic CI, dense SLM accuracy/performance receipts, strict BitNet CPU/NEON receipts, exact-profile ask/benchmark surfaces, and measured CPU/NEON follow-up. | Successor queue, M3-specific implementation PRs, committed receipts or explicit blockers, user-facing exact-profile evidence, and later optimization targets tied to exact proof families. |
+| M3 excellence execution | M3MBA-026 through M3MBA-039 | Measure M3 Air behavior through device profiling, synthetic checks, dense SLM tests, strict BitNet CPU/NEON runs, resident reuse and prompt prefill comparisons. | M3-specific implementation PRs, receipts or explicit blockers, a local scorecard and measured optimization targets for each proof family. |
 
 ## Post-Handoff Execution Queue
 
@@ -160,7 +166,10 @@ work separate because those proof families are not interchangeable.
 | 7 | `M3MBA-032` | BitNet local-answer receipt | Accepted Microsoft 2B I2_S M3 Air CPU/NEON receipt passes, fails, or names a blocker with answer-gate evidence and cleanup/retention state. |
 | 8 | `M3MBA-033` | CPU/NEON bottleneck review | Completed dense SLM and BitNet receipts identify the smallest safe optimization PR with exact comparators and no broad Apple Silicon claim. |
 | 9 | `M3MBA-034` | M3 ask/benchmark readiness | Exact-profile `mac ask` and `mac benchmark` are enabled or blocked for proven dense SLM and BitNet CPU/NEON contexts. |
-| 10 | `M3MBA-035` | First measured CPU/NEON optimization | The single M3 bottleneck named by M3MBA-033 gets a before/after or parity-backed implementation PR. |
+| 10 | `M3MBA-035` | First measured CPU/NEON optimization | #1711 merged resident model/tokenizer reuse with exact output/token parity and local receipt proof. |
+| 11 | `M3MBA-038` | Resident BitNet scorecard | #1747 and #1956 delivered the local scorecard and identified prompt prefill latency as the next target for this exact M3 corpus. |
+| 12 | `M3MBA-036` | Strict command repair | Restore one M3-specific local-answer command with a CPU-scoped strict receipt contract before retrying M3MBA-032. |
+| 13 | `M3MBA-039` | Resident prompt prefill | #1959 added the one-command run, sequential control and checked per-case timings on the M3 Air. |
 
 This queue is deliberately M3-first. It may improve generalized Apple Silicon
 and ARM code as a consequence, but every successor item must prove its M3 Air
@@ -288,6 +297,8 @@ Local cache state, terminal output, and downloaded model files are not enough.
 | M3MBA-008 | `docs/reports/apple-silicon-macbook-m3-air-m4-proof-handoff.md` |
 | M3MBA-009 | `docs/reports/apple-silicon-macbook-m3-air-slm-synthesis.md` |
 | M3MBA-010 | `docs/reports/apple-silicon-macbook-m3-air-storage-audit.md` |
+| M3MBA-038 | [Resident scorecard commands and measured comparison](../../../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md) |
+| M3MBA-039 | [Batched and sequential prefill measurements](../../../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md#measured-prefill-comparison) |
 
 ## Tactical Order
 

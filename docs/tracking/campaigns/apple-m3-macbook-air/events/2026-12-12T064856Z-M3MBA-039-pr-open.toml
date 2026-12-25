@@ -1,0 +1,17 @@
+timestamp = "2026-12-12T06:48:56Z"
+campaign = "apple-m3-macbook-air"
+item = "M3MBA-039"
+event = "pr_open"
+actor = "codex"
+branch = "codex/apple-m3-macbook-air/M3MBA-039-resident-prefill"
+pr = 1959
+head_sha = "95831d011e52c07790552094e0cec6bfcb418517"
+summary = "Opened the local M3 Air resident run command and bounded prompt prefill comparison."
+artifacts = [
+  "https://github.com/EffortlessMetrics/bitnet-rs-swarm/pull/1959",
+  "docs/reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md",
+]
+notes = [
+  "The initial release comparison at 113ac5eed preserved all five answers and 14 token IDs. Batched prefill used five forward calls for 69 tokens.",
+  "Recheck both modes with the same release binary after the artifact preflight changes. Keep live model work and receipts local.",
+]

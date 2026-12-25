@@ -5,7 +5,6 @@ members = [
   "crates/bitnet-cpu-detect",
   "crates/bitnet-math",
   "crates/bitnet-simd",
-  "crates/bitnet-warn-once",
   "crates/bitnet-thread-config-core", # SRP: reusable thread config and work partitioning primitives
   "crates/bitnet-runtime-context",
   "crates/bitnet-runtime-context-core",
@@ -138,6 +137,11 @@ members = [
   "tools/migrate-gen-config",   # AST migration tool for GenerationConfig
   "crates/bitnet-wgpu-shaders-i2s", # WGSL compute shaders for I2_S 2-bit inference
   "crates/bitnet-qk256-dispatch",
+  # SRP: scalar I2_S quantize/dequantize kernels (NEON-oriented module; scalar
+  # portable Rust today). Workspace member so `-p bitnet-neon-quantize` and the
+  # M3 NEON proof command resolve; intentionally NOT in `default-members` to
+  # avoid raising generic default build/test cost. See issue #1710.
+  "crates/bitnet-neon-quantize",
 ]
 resolver = "2"
 # Build & test these by default. Others (root `bitnet`, `tests`, `xtask`,
@@ -147,7 +151,6 @@ default-members = [
   "crates/bitnet-cpu-detect",
   "crates/bitnet-math",
   "crates/bitnet-simd",
-  "crates/bitnet-warn-once",
   "crates/bitnet-thread-config-core",
   "crates/bitnet-quantization",
   "crates/bitnet-quantization-bits",
@@ -250,7 +253,6 @@ version = "0.2.1-dev"
 # Core crates - always included
 bitnet-common = { path = "crates/bitnet-common", version = "0.2.1-dev" }
 bitnet-math = { path = "crates/bitnet-math", version = "0.2.1-dev" }
-bitnet-warn-once = { path = "crates/bitnet-warn-once", version = "0.2.1-dev" }
 bitnet-atomic-file-core = { path = "crates/bitnet-atomic-file-core", version = "0.2.1-dev" }
 bitnet-build-info-core = { path = "crates/bitnet-build-info-core", version = "0.2.1-dev" }
 bitnet-tokenizer-text-core = { path = "crates/bitnet-tokenizer-text-core", version = "0.2.1-dev" }
@@ -437,7 +439,6 @@ harness = false
 [workspace.dependencies]
 bitnet-math = { path = "crates/bitnet-math", version = "0.2.1-dev" }
 bitnet-quantization-bits = { path = "crates/bitnet-quantization-bits", version = "0.2.1-dev" }
-bitnet-warn-once = { path = "crates/bitnet-warn-once", version = "0.2.1-dev" }
 bitnet-thread-config-core = { path = "crates/bitnet-thread-config-core", version = "0.2.1-dev" }
 bitnet-atomic-file-core = { path = "crates/bitnet-atomic-file-core", version = "0.2.1-dev" }
 bitnet-minimal-json-core = { path = "crates/bitnet-minimal-json-core", version = "0.2.1-dev" }
@@ -641,6 +642,7 @@ manual_ilog2 = "warn"
 decimal_bitwise_operands = "warn"
 needless_type_cast = "warn"
 manual_take = "warn"
+unnecessary_trailing_comma = "warn"
 
 # Deferred Rust 1.95 ratchets. CI Core runs with `RUSTFLAGS=-D warnings`,
 # so warning-level activation is a hard gate once these move out of
@@ -648,7 +650,6 @@ manual_take = "warn"
 # Rust 1.95 Clippy reports it as unknown.
 manual_checked_ops = "allow"
 duration_suboptimal_units = "allow"
-unnecessary_trailing_comma = "allow"
 # Additional `clippy::all` findings newly exposed by the Rust 1.95
 # toolchain. These belong with PR 13's numeric/kernel cleanup rather
 # than this mechanical MSRV bump.

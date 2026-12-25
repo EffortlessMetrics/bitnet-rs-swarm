@@ -41,6 +41,8 @@ mod planner_receipts;
 mod prompt_audit;
 mod score;
 mod simple_generation;
+#[cfg(feature = "full-cli")]
+mod slm_profile;
 pub mod tokenizer_discovery;
 
 use allocation_audit::{
@@ -54,6 +56,15 @@ use allocation_audit::{
 };
 use exit::*;
 use prompt_audit::*;
+#[cfg(feature = "full-cli")]
+use slm_profile::{
+    CliOverrides as SlmProfileCliOverrides, DoctorCommand as SlmDoctorCommand,
+    LoadedModelMetadata as SlmProfileMetadata, ProfileCommand as SlmProfileCommand,
+    ProfileGate as SlmWarmSessionGate, ProfilePromptInput as WarmSessionPromptInput,
+    execute_doctor_command, execute_profile_command, profile_prompt_inputs,
+    profile_receipt as slm_warm_session_profile_receipt, resolve_profile as resolve_slm_profile,
+    validate_profile_request,
+};
 
 /// Build the CLI command for external use (e.g., in tests)
 pub fn build_cli() -> clap::Command {
@@ -262,12 +273,18 @@ PERFORMANCE:
     - Without AVX2: ~0.1 tok/s (scalar kernels, ~10s per token)
     - With AVX2: ~1.2x faster (optimized kernels)
     - For quick validation: use --max-tokens 4-16
-    - SIMD optimizations (>=3x faster) coming in v0.2.0
+    - Further SIMD work is tracked in the cpu-qk256-performance campaign;
+      no speedup is claimed until an exact benchmark-qualified receipt lands.
 "#)]
 #[command(version = bitnet_version())]
 #[command(author = "BitNet Contributors")]
 #[command(after_help = format!(
-    "CLI Interface Version: {}\nDocs: https://docs.rs/bitnet\nIssues: https://github.com/EffortlessMetrics/BitNet-rs/issues",
+    "Diagnostic, parity, and hardware bring-up subcommands are hidden from this list \
+     to keep the primary path readable. They still run exactly as before; \
+     list them with `bitnet --list-diagnostics`.\n\n\
+     CLI Interface Version: {}\n\
+     Docs: https://github.com/EffortlessMetrics/BitNet-rs/tree/main/docs\n\
+     Issues: https://github.com/EffortlessMetrics/BitNet-rs/issues",
     INTERFACE_VERSION
 ))]
 struct Cli {
@@ -301,6 +318,10 @@ struct Cli {
     /// Print CLI interface version and exit
     #[arg(long)]
     interface_version: bool,
+
+    /// List the diagnostic subcommands hidden from `--help`, and exit
+    #[arg(long)]
+    list_diagnostics: bool,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -561,6 +582,14 @@ enum Commands {
     Model(ModelCommand),
 
     #[cfg(feature = "full-cli")]
+    /// Show a supported operator profile contract.
+    Profile(SlmProfileCommand),
+
+    #[cfg(feature = "full-cli")]
+    /// Diagnose a profile, model artifact, tokenizer, and host resources.
+    Doctor(SlmDoctorCommand),
+
+    #[cfg(feature = "full-cli")]
     /// Collect model status and receipt evidence for support
     Support(SupportCommand),
 
@@ -602,6 +631,7 @@ enum Commands {
     },
 
     /// Emit a BitNet prompt/token authority audit receipt without running inference
+    #[command(hide = true)]
     PromptAuthorityAudit {
         /// Model GGUF path (for metadata and tokenizer authority)
         #[arg(long)]
@@ -680,126 +710,157 @@ enum Commands {
 
     #[cfg(feature = "full-cli")]
     /// Run the fixed CPU answer-readiness corpus through the `run` surface
+    #[command(hide = true)]
     AnswerCorpus(Box<AnswerCorpusCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Compare answer-corpus receipts for backend parity diagnostics
+    #[command(hide = true)]
     AnswerParity(Box<AnswerParityCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Validate an external-reference divergence artifact
+    #[command(hide = true)]
     ReferenceCompare(Box<ReferenceCompareCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Classify first-token divergence from external reference and 258V CPU receipts
+    #[command(hide = true)]
     FirstTokenDivergence(Box<FirstTokenDivergenceCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Classify external reference token/logit instrumentation coverage
+    #[command(hide = true)]
     ExternalReferenceInstrumentation(Box<ExternalReferenceInstrumentationCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Audit output-head/tied-head and logits-index boundaries for 258V CPU proof
+    #[command(hide = true)]
     OutputHeadLogitsAudit(Box<OutputHeadLogitsAuditCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Classify 258V CPU transformer-layer trace boundaries
+    #[command(hide = true)]
     TransformerLayerParity(Box<TransformerLayerParityCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Extract one dense GGUF linear fixture and run strict CUDA parity diagnostics
+    #[command(hide = true)]
     DenseGgufLinearParity(Box<DenseGgufLinearParityCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Extract several dense GGUF linear fixtures and run strict CUDA parity diagnostics
+    #[command(hide = true)]
     DenseGgufLinearRoleSweep(Box<DenseGgufLinearRoleSweepCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Emit a dense GGUF one-layer strict CUDA planner gap receipt
+    #[command(hide = true)]
     DenseGgufOneLayerPlan(Box<DenseGgufOneLayerPlanCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Emit a dense GGUF all-layer strict CUDA planner receipt
+    #[command(hide = true)]
     DenseGgufAllLayerPlan(Box<DenseGgufAllLayerPlanCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Emit a dense GGUF one-layer CPU reference harness receipt
+    #[command(hide = true)]
     DenseGgufOneLayerCpuReference(Box<DenseGgufOneLayerCpuReferenceCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run integrated dense GGUF one-layer strict CUDA parity diagnostics
+    #[command(hide = true)]
     DenseGgufOneLayerCudaParity(Box<DenseGgufOneLayerCudaParityCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Emit dense GGUF model-boundary fixture receipts for embedding/norm/logits
+    #[command(hide = true)]
     DenseGgufModelBoundaryFixtures(Box<DenseGgufModelBoundaryFixturesCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Emit dense GGUF KV-cache policy receipts for the strict CUDA lane
+    #[command(hide = true)]
     DenseGgufKvCachePolicy(Box<DenseGgufKvCachePolicyCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Emit dense GGUF logits-transfer and sampling policy receipts
+    #[command(hide = true)]
     DenseGgufSamplingPolicy(Box<DenseGgufSamplingPolicyCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run dense Qwen one-token strict CUDA proof and emit a governed receipt
+    #[command(hide = true)]
     DenseGgufQwenOneTokenStrictCuda(Box<DenseGgufQwenOneTokenStrictCudaCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run dense Qwen short-decode strict CUDA proof and emit a governed receipt
+    #[command(hide = true)]
     DenseGgufQwenShortDecodeStrictCuda(Box<DenseGgufQwenShortDecodeStrictCudaCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run Qwen3 warm-context decode strict CUDA proof and emit a governed receipt
+    #[command(hide = true)]
     DenseGgufQwenWarmDecodeStrictCuda(Box<DenseGgufQwenWarmDecodeStrictCudaCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run dense Qwen warm-session strict CUDA proof and emit a governed receipt
+    #[command(hide = true)]
     DenseGgufQwenWarmSessionStrictCuda(Box<DenseGgufQwenWarmSessionStrictCudaCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Extract dense GGUF RMSNorm fixtures and emit a CPU-reference receipt
+    #[command(hide = true)]
     DenseGgufNormFixture(Box<DenseGgufNormFixtureCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Extract dense GGUF RMSNorm fixtures and run strict CUDA parity diagnostics
+    #[command(hide = true)]
     DenseGgufNormCudaParity(Box<DenseGgufNormCudaParityCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run dense GGUF RoPE strict CUDA parity diagnostics
+    #[command(hide = true)]
     DenseGgufRopeCudaParity(Box<DenseGgufRopeCudaParityCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Extract a dense GGUF attention-score fixture and emit a CPU-reference receipt
+    #[command(hide = true)]
     DenseGgufAttentionScoreFixture(Box<DenseGgufAttentionScoreFixtureCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Extract a dense GGUF attention-softmax fixture and emit a CPU-reference receipt
+    #[command(hide = true)]
     DenseGgufAttentionSoftmaxFixture(Box<DenseGgufAttentionSoftmaxFixtureCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Extract a dense GGUF attention V-mix fixture and emit a CPU-reference receipt
+    #[command(hide = true)]
     DenseGgufAttentionVMixFixture(Box<DenseGgufAttentionVMixFixtureCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Extract a dense GGUF MLP activation fixture and emit a CPU-reference receipt
+    #[command(hide = true)]
     DenseGgufMlpActivationFixture(Box<DenseGgufMlpActivationFixtureCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run dense GGUF MLP activation strict CUDA parity diagnostics
+    #[command(hide = true)]
     DenseGgufMlpActivationCudaParity(Box<DenseGgufMlpActivationCudaParityCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run dense GGUF attention-softmax strict CUDA parity diagnostics
+    #[command(hide = true)]
     DenseGgufAttentionSoftmaxCudaParity(Box<DenseGgufAttentionSoftmaxCudaParityCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run dense GGUF attention V-mix strict CUDA parity diagnostics
+    #[command(hide = true)]
     DenseGgufAttentionVMixCudaParity(Box<DenseGgufAttentionVMixCudaParityCommand>),
 
     #[cfg(feature = "full-cli")]
     /// Run dense GGUF attention-score strict CUDA parity diagnostics
+    #[command(hide = true)]
     DenseGgufAttentionScoreCudaParity(Box<DenseGgufAttentionScoreCudaParityCommand>),
 
     #[cfg(feature = "full-cli")]
@@ -808,10 +869,19 @@ enum Commands {
 
     #[cfg(feature = "full-cli")]
     /// Run multiple SLM prompts in one warm process with one model/tokenizer load
+    #[command(hide = true)]
     SlmWarmSession {
         /// Model file or directory path (.gguf file or HuggingFace model directory)
         #[arg(short, long)]
         model: std::path::PathBuf,
+
+        /// Opt-in warm-session profile; supported: kaby-qwen-q8
+        #[arg(long, value_name = "PROFILE")]
+        profile: Option<String>,
+
+        /// Run the bounded profile certification prompts and quality/determinism gates
+        #[arg(long, default_value_t = false)]
+        self_test: bool,
 
         /// Model format: auto (detect from path) or gguf
         #[arg(long, value_name = "FORMAT", default_value = "auto")]
@@ -834,56 +904,61 @@ enum Commands {
         prompts: Vec<String>,
 
         /// Maximum new tokens to generate per prompt
-        #[arg(long, visible_aliases = ["max-tokens", "n-predict"], default_value_t = 32)]
-        max_new_tokens: usize,
+        #[arg(long, visible_aliases = ["max-tokens", "n-predict"])]
+        max_new_tokens: Option<usize>,
 
         /// Temperature for sampling (0 = greedy)
-        #[arg(long, default_value_t = 0.0)]
-        temperature: f32,
+        #[arg(long)]
+        temperature: Option<f32>,
 
         /// Top-k sampling (0 = disabled)
-        #[arg(long, default_value_t = 0)]
-        top_k: usize,
+        #[arg(long)]
+        top_k: Option<usize>,
 
         /// Top-p (nucleus) sampling
-        #[arg(long, default_value_t = 1.0)]
-        top_p: f32,
+        #[arg(long)]
+        top_p: Option<f32>,
 
         /// Repetition penalty
-        #[arg(long, default_value_t = 1.1)]
-        repetition_penalty: f32,
+        #[arg(long)]
+        repetition_penalty: Option<f32>,
 
         /// Random seed for reproducibility
         #[arg(long)]
         seed: Option<u64>,
 
         /// Strict tokenizer mode: fail if no real tokenizer available
-        #[arg(long, default_value_t = false)]
-        strict_tokenizer: bool,
+        #[arg(long, default_missing_value = "true", num_args = 0..=1)]
+        strict_tokenizer: Option<bool>,
 
         /// Strict loader mode: fail-fast with enhanced loader and no fallback
-        #[arg(long, default_value_t = false)]
-        strict_loader: bool,
+        #[arg(long, default_missing_value = "true", num_args = 0..=1)]
+        strict_loader: Option<bool>,
 
         /// Use greedy decoding (overrides temperature)
-        #[arg(long, default_value_t = false)]
-        greedy: bool,
+        #[arg(long, default_missing_value = "true", num_args = 0..=1)]
+        greedy: Option<bool>,
 
         /// Enable deterministic mode (single-threaded)
-        #[arg(long, default_value_t = false)]
-        deterministic: bool,
+        #[arg(long, default_missing_value = "true", num_args = 0..=1)]
+        deterministic: Option<bool>,
 
         /// Number of threads to use (0 = all cores)
-        #[arg(long, default_value_t = 0)]
-        threads: usize,
+        #[arg(long)]
+        threads: Option<usize>,
 
         /// Prompt template: qwen is the validated Kaby/Qwen3 CPU default; qwen2.5 remains accepted
-        #[arg(long, value_name = "TEMPLATE", default_value = "qwen2.5")]
-        prompt_template: String,
+        #[arg(long, value_name = "TEMPLATE")]
+        prompt_template: Option<String>,
 
         /// Disable Qwen thinking mode by appending the Qwen no-thinking assistant suffix
-        #[arg(long = "no-think", visible_alias = "no-thinking", default_value_t = false)]
-        no_think: bool,
+        #[arg(
+            long = "no-think",
+            visible_alias = "no-thinking",
+            default_missing_value = "true",
+            num_args = 0..=1
+        )]
+        no_think: Option<bool>,
 
         /// System prompt for chat models
         #[arg(long, value_name = "TEXT")]
@@ -898,16 +973,16 @@ enum Commands {
         stop_id: Vec<u32>,
 
         /// Fail after writing receipts if any prompt fails the SLM quality gate
-        #[arg(long, default_value_t = false)]
-        fail_on_quality: bool,
+        #[arg(long, default_missing_value = "true", num_args = 0..=1)]
+        fail_on_quality: Option<bool>,
 
         /// Require repeated identical prompts to produce stable generated token IDs and text
-        #[arg(long, default_value_t = false)]
-        require_determinism: bool,
+        #[arg(long, default_missing_value = "true", num_args = 0..=1)]
+        require_determinism: Option<bool>,
 
         /// Measure scoped hot-loop allocation counter deltas in warm-session receipts
-        #[arg(long, default_value_t = false)]
-        allocation_audit: bool,
+        #[arg(long, default_missing_value = "true", num_args = 0..=1)]
+        allocation_audit: Option<bool>,
 
         /// Write first-prompt Qwen trace events as JSONL during the warm decode path
         #[arg(long, value_name = "PATH")]
@@ -952,6 +1027,7 @@ enum Commands {
 
     #[cfg(feature = "full-cli")]
     /// Run strict RTX 5070 Ti CUDA prompts in one warm BitNet process
+    #[command(hide = true)]
     CudaWarmSession {
         /// Model GGUF file path
         #[arg(short, long)]
@@ -1040,6 +1116,7 @@ enum Commands {
 
     #[cfg(feature = "full-cli")]
     /// Run 258V CPU phase prompts in one warm strict BitNet process
+    #[command(hide = true)]
     CpuPhaseWarmSession {
         /// Model GGUF file path
         #[arg(short, long)]
@@ -1131,6 +1208,7 @@ enum Commands {
     Info,
 
     /// Probe selected device identity without launching kernels
+    #[command(hide = true)]
     DeviceSmoke {
         /// Output JSON probe receipt to file
         #[arg(long)]
@@ -1138,6 +1216,7 @@ enum Commands {
     },
 
     /// Probe Lunar Lake 258V platform visibility without launching kernels
+    #[command(hide = true)]
     LunarLakeProbe {
         /// Output JSON probe receipt to file
         #[arg(long)]
@@ -1147,9 +1226,11 @@ enum Commands {
     #[cfg(feature = "full-cli")]
     /// Validate Lunar Lake operator readiness and route policy from receipts
     #[command(name = "lunar-lake")]
+    #[command(hide = true)]
     LunarLake(LunarLakeCommand),
 
     /// Probe Intel NPU OpenVINO runtime visibility without compiling graphs
+    #[command(hide = true)]
     IntelNpuProbe {
         /// Require OpenVINO to report an NPU runtime device
         #[arg(long, default_value_t = false)]
@@ -1161,6 +1242,7 @@ enum Commands {
     },
 
     /// Run a tiny static OpenVINO NPU graph smoke without BitNet inference
+    #[command(hide = true)]
     IntelNpuSmoke {
         /// Require tiny graph execution to pass
         #[arg(long, default_value_t = false)]
@@ -1172,6 +1254,7 @@ enum Commands {
     },
 
     /// Run selected static BitNet subgraph parity on OpenVINO NPU
+    #[command(hide = true)]
     IntelNpuBitnetSubgraph {
         /// Require selected subgraph parity to pass
         #[arg(long, default_value_t = false)]
@@ -1183,6 +1266,7 @@ enum Commands {
     },
 
     /// Run static BitNet linear-projection subgraph parity on OpenVINO NPU
+    #[command(hide = true)]
     IntelNpuBitnetLinearSubgraph {
         /// Require selected subgraph parity to pass
         #[arg(long, default_value_t = false)]
@@ -1195,6 +1279,7 @@ enum Commands {
 
     /// Run static BitNet FFN/ReLU2 subgraph parity on OpenVINO NPU
     #[command(name = "intel-npu-bitnet-ffn-subgraph")]
+    #[command(hide = true)]
     IntelNpuBitnetFfnSubgraph {
         /// Require selected subgraph parity to pass
         #[arg(long, default_value_t = false)]
@@ -1211,6 +1296,7 @@ enum Commands {
 
     /// Run a tiny static OpenVINO GPU.0 graph smoke for Arc 140V
     #[command(name = "intel-arc-140v-openvino-gpu-smoke")]
+    #[command(hide = true)]
     IntelArc140vOpenvinoGpuSmoke {
         /// Require Arc 140V identity and tiny graph execution to pass
         #[arg(long, default_value_t = false)]
@@ -1223,6 +1309,7 @@ enum Commands {
 
     /// Run a tiny native OpenCL kernel smoke for Arc 140V
     #[command(name = "intel-arc-140v-opencl-smoke")]
+    #[command(hide = true)]
     IntelArc140vOpenclSmoke {
         /// Require Arc 140V native OpenCL kernel execution to pass
         #[arg(long, default_value_t = false)]
@@ -1235,6 +1322,7 @@ enum Commands {
 
     /// Run a native OpenCL CPU-reference parity kernel for Arc 140V
     #[command(name = "intel-arc-140v-opencl-parity")]
+    #[command(hide = true)]
     IntelArc140vOpenclParity {
         /// Require Arc 140V native OpenCL parity to pass
         #[arg(long, default_value_t = false)]
@@ -1256,6 +1344,7 @@ enum Commands {
     },
 
     /// Compile and launch a tiny CUDA vector-add kernel
+    #[command(hide = true)]
     CudaSmoke {
         /// CUDA device index to probe and launch on
         #[arg(long, default_value_t = 0)]
@@ -1448,6 +1537,12 @@ async fn async_main() -> Result<()> {
         return Ok(());
     }
 
+    // Handle diagnostic listing flag
+    if cli.list_diagnostics {
+        print_hidden_diagnostics();
+        return Ok(());
+    }
+
     // Load configuration
     let config = load_configuration(&cli).await?;
 
@@ -1631,6 +1726,10 @@ async fn async_main() -> Result<()> {
         }
         Some(Commands::Model(cmd)) => cmd.execute().await,
         #[cfg(feature = "full-cli")]
+        Some(Commands::Profile(cmd)) => execute_profile_command(cmd).await,
+        #[cfg(feature = "full-cli")]
+        Some(Commands::Doctor(cmd)) => execute_doctor_command(cmd, &requested_backend_label).await,
+        #[cfg(feature = "full-cli")]
         Some(Commands::Support(cmd)) => cmd.execute().await,
         Some(Commands::Cuda { action }) => {
             handle_cuda_command(action, explicit_device_label.as_deref())
@@ -1708,6 +1807,8 @@ async fn async_main() -> Result<()> {
         #[cfg(feature = "full-cli")]
         Some(Commands::SlmWarmSession {
             model,
+            profile,
+            self_test,
             model_format,
             tokenizer,
             corpus,
@@ -1743,9 +1844,11 @@ async fn async_main() -> Result<()> {
             min_distinct_generated_tokens,
             json_out,
         }) => {
-            run_slm_warm_session(
+            run_slm_warm_session_with_options(
                 &requested_backend_label,
                 model,
+                profile,
+                self_test,
                 model_format,
                 tokenizer,
                 corpus,
@@ -6414,7 +6517,7 @@ async fn run_cpu_phase_warm_session(
     let template_type: bitnet_inference::TemplateType =
         prompt_template.parse().with_context(|| {
             format!(
-                "Invalid prompt template '{}'. Supported: raw, instruct, llama3-chat, qwen2.5",
+                "Invalid prompt template '{}'. Supported: raw, instruct, llama3-chat, qwen, qwen2.5",
                 prompt_template
             )
         })?;
@@ -8638,6 +8741,7 @@ impl SlmWarmSessionOutput {
 async fn run_slm_warm_session(
     requested_backend_label: &str,
     model_path: std::path::PathBuf,
+    profile: Option<String>,
     model_format: String,
     tokenizer_path: Option<std::path::PathBuf>,
     corpus_path: Option<std::path::PathBuf>,
@@ -8667,6 +8771,79 @@ async fn run_slm_warm_session(
     min_distinct_generated_tokens: usize,
     json_out: std::path::PathBuf,
 ) -> Result<()> {
+    run_slm_warm_session_with_options(
+        requested_backend_label,
+        model_path,
+        profile,
+        false,
+        model_format,
+        tokenizer_path,
+        corpus_path,
+        corpus_repeat_runs,
+        prompts,
+        Some(max_new_tokens),
+        Some(temperature),
+        Some(top_k),
+        Some(top_p),
+        Some(repetition_penalty),
+        seed,
+        Some(strict_tokenizer),
+        Some(strict_loader),
+        Some(greedy),
+        Some(deterministic),
+        Some(threads),
+        Some(prompt_template),
+        Some(no_think),
+        system_prompt,
+        stop,
+        stop_id,
+        Some(fail_on_quality),
+        Some(require_determinism),
+        Some(allocation_audit),
+        output,
+        min_generated_tokens,
+        min_distinct_generated_tokens,
+        json_out,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "full-cli")]
+async fn run_slm_warm_session_with_options(
+    requested_backend_label: &str,
+    model_path: std::path::PathBuf,
+    profile: Option<String>,
+    self_test: bool,
+    model_format: String,
+    tokenizer_path: Option<std::path::PathBuf>,
+    corpus_path: Option<std::path::PathBuf>,
+    corpus_repeat_runs: usize,
+    mut prompts: Vec<String>,
+    max_new_tokens: Option<usize>,
+    temperature: Option<f32>,
+    top_k: Option<usize>,
+    top_p: Option<f32>,
+    repetition_penalty: Option<f32>,
+    seed: Option<u64>,
+    strict_tokenizer: Option<bool>,
+    strict_loader: Option<bool>,
+    greedy: Option<bool>,
+    deterministic: Option<bool>,
+    threads: Option<usize>,
+    prompt_template: Option<String>,
+    no_think: Option<bool>,
+    system_prompt: Option<String>,
+    stop: Vec<String>,
+    stop_id: Vec<u32>,
+    fail_on_quality: Option<bool>,
+    require_determinism: Option<bool>,
+    allocation_audit: Option<bool>,
+    output: SlmWarmSessionOutput,
+    min_generated_tokens: usize,
+    min_distinct_generated_tokens: usize,
+    json_out: std::path::PathBuf,
+) -> Result<()> {
     use bitnet_common::Device;
     use bitnet_models::{Model, transformer::KVCache};
     use bitnet_sampling::{SamplingConfig, SamplingStrategy};
@@ -8684,36 +8861,11 @@ async fn run_slm_warm_session(
     }
     .apply();
 
-    let corpus = corpus_path.as_deref().map(SlmWarmSessionCorpus::load).transpose()?;
-    if corpus.is_some() && !prompts.is_empty() {
-        anyhow::bail!(
-            "slm-warm-session accepts either --corpus or repeated --prompt values, not both"
-        );
-    }
-    if corpus.is_none() && prompts.len() < 2 {
-        anyhow::bail!("slm-warm-session requires at least two --prompt values or --corpus");
-    }
-    let prompt_inputs = warm_session_prompt_inputs(
-        &prompts,
-        corpus.as_ref(),
-        corpus_repeat_runs,
-        min_generated_tokens,
-        min_distinct_generated_tokens,
-    )?;
-    let max_new_tokens =
-        corpus.as_ref().and_then(|corpus| corpus.defaults.max_new_tokens).unwrap_or(max_new_tokens);
-    let temperature =
-        corpus.as_ref().and_then(|corpus| corpus.defaults.temperature).unwrap_or(temperature);
-    let top_k = corpus.as_ref().and_then(|corpus| corpus.defaults.top_k).unwrap_or(top_k);
-    let greedy = corpus.as_ref().and_then(|corpus| corpus.defaults.greedy).unwrap_or(greedy);
-    let deterministic =
-        corpus.as_ref().and_then(|corpus| corpus.defaults.deterministic).unwrap_or(deterministic);
-    let prompt_template = corpus
-        .as_ref()
-        .and_then(|corpus| corpus.defaults.prompt_template.clone())
-        .unwrap_or(prompt_template);
-    let no_think =
-        corpus.as_ref().and_then(|corpus| corpus.defaults.qwen_no_think).unwrap_or(no_think);
+    let profile_id = validate_profile_request(profile.as_deref(), requested_backend_label)?;
+    let strict_loader = strict_loader.unwrap_or(profile_id.is_some());
+    let strict_tokenizer_requested = strict_tokenizer.unwrap_or(profile_id.is_some());
+    let deterministic = deterministic.unwrap_or(profile_id.is_some());
+    let threads_for_env = threads.unwrap_or(if profile_id.is_some() { 4 } else { 0 });
     if !is_supported_slm_warm_session_backend(requested_backend_label) {
         anyhow::bail!(
             "slm-warm-session is scoped to supported CPU receipt labels: cpu, apple-m4-cpu-neon, or apple-m3-air-cpu-neon; got {requested_backend_label}"
@@ -8733,8 +8885,8 @@ async fn run_slm_warm_session(
         unsafe {
             std::env::set_var("BITNET_DETERMINISTIC", "1");
             std::env::set_var("RAYON_NUM_THREADS", "1");
-            if threads > 0 {
-                std::env::set_var("RAYON_NUM_THREADS", threads.to_string());
+            if threads_for_env > 0 {
+                std::env::set_var("RAYON_NUM_THREADS", threads_for_env.to_string());
             }
         }
     }
@@ -8775,6 +8927,18 @@ async fn run_slm_warm_session(
         std::env::set_var("BITNET_RUNTIME_API", backend_identity.runtime_api.as_str());
     }
 
+    let corpus = corpus_path.as_deref().map(SlmWarmSessionCorpus::load).transpose()?;
+    if corpus.is_some() && !prompts.is_empty() {
+        anyhow::bail!(
+            "slm-warm-session accepts either --corpus or repeated --prompt values, not both"
+        );
+    }
+    if profile_id.is_none() && corpus.is_none() && prompts.len() < 2 {
+        anyhow::bail!(
+            "slm-warm-session requires at least two --prompt values or --corpus; use --self-test for the bounded profile prompts"
+        );
+    }
+
     if model_path.is_dir() {
         anyhow::bail!(
             "slm-warm-session requires a GGUF model file, not a model directory: {}",
@@ -8782,14 +8946,6 @@ async fn run_slm_warm_session(
         );
     }
     let is_hf_directory = false;
-    let template_type: bitnet_inference::TemplateType =
-        prompt_template.parse().with_context(|| {
-            format!(
-                "Invalid prompt template '{}'. Supported: raw, instruct, llama3-chat, qwen2.5",
-                prompt_template
-            )
-        })?;
-    let temperature = if greedy { 0.0 } else { temperature };
     let session_start = std::time::Instant::now();
     let memory_before_load = slm_cpu_warm_session_memory_context_json();
 
@@ -8815,7 +8971,7 @@ async fn run_slm_warm_session(
         anyhow::bail!("slm-warm-session requires real_gguf loader mode; got {loader_mode}");
     }
 
-    let effective_strict_tokenizer = strict_tokenizer || strict_loader;
+    let effective_strict_tokenizer = strict_tokenizer_requested || strict_loader;
     let tokenizer_load_start = std::time::Instant::now();
     let tokenizer_resolution = bitnet_tokenizers::auto::resolve_tokenizer(
         &model_path,
@@ -8832,6 +8988,165 @@ async fn run_slm_warm_session(
     let pretokenizer_authority =
         tokenizer_pretokenizer_authority(tokenizer_source, &tokenizer_label);
     let tokenizer_type = tokenizer_type_for_receipt(&tokenizer_label, tokenizer_source);
+    let gguf_metadata = gguf_header_counts_for_receipt(&model_path, is_hf_directory);
+    let (n_kv, n_tensors) = gguf_metadata.unwrap_or((0, 0));
+    let model_sha256_start = std::time::Instant::now();
+    let model_sha256_rehash_skipped = output.model_sha256_override.is_some();
+    let model_sha256 = match output.model_sha256_override.as_ref() {
+        Some(sha256) => sha256.clone(),
+        None => compute_model_sha256(&model_path)?,
+    };
+    let model_sha256_ms = elapsed_ms(model_sha256_start);
+    let model_sha256_source = if model_sha256_rehash_skipped {
+        "verified_mac_model_cache"
+    } else {
+        "computed_from_model_file"
+    };
+    let profile_metadata = if profile_id.is_some() {
+        let gguf_bytes = std::fs::read(&model_path).with_context(|| {
+            format!("failed to read GGUF metadata for {}", model_path.display())
+        })?;
+        let reader = bitnet_models::GgufReader::new(&gguf_bytes)
+            .context("failed to parse loaded GGUF metadata for profile validation")?;
+        let inspection =
+            bitnet_models::dense_gguf_descriptors::inspect_dense_gguf_tensor_descriptors(&reader)
+                .context("failed to inspect loaded dense GGUF metadata for profile validation")?;
+        let quantized_families = inspection
+            .quantization_families
+            .iter()
+            .filter(|family| !matches!(family.to_ascii_lowercase().as_str(), "f32" | "f16" | "f64"))
+            .collect::<Vec<_>>();
+        let quant_format = if quantized_families.len() == 1 {
+            quantized_families[0].to_ascii_uppercase()
+        } else {
+            "mixed".to_string()
+        };
+        Some(SlmProfileMetadata {
+            architecture: reader
+                .get_string_metadata("general.architecture")
+                .unwrap_or_else(|| "unknown".to_string()),
+            quant_format,
+            model_sha256: model_sha256.clone(),
+            tokenizer_source: tokenizer_source_str.to_string(),
+            // Profile authorization binds to the canonical source identity;
+            // the generic receipt pretokenizer label is intentionally broader
+            // (for example, it reports embedded GGUF metadata as `present`).
+            tokenizer_authority: tokenizer_source_str.to_string(),
+            tokenizer_strict,
+            chat_template: reader.get_string_metadata("tokenizer.chat_template"),
+            context_limit: config.model.max_position_embeddings,
+        })
+    } else {
+        None
+    };
+    let mut resolved = resolve_slm_profile(
+        profile.as_deref(),
+        requested_backend_label,
+        SlmProfileCliOverrides {
+            max_new_tokens,
+            temperature,
+            top_k,
+            top_p,
+            repetition_penalty,
+            strict_tokenizer,
+            strict_loader: Some(strict_loader),
+            greedy,
+            deterministic: Some(deterministic),
+            threads,
+            prompt_template,
+            no_think,
+            fail_on_quality,
+            require_determinism,
+            allocation_audit,
+        },
+        profile_metadata.as_ref(),
+        self_test,
+        !prompts.is_empty(),
+        corpus_path.is_some(),
+    )?;
+    let resolved_profile_id = resolved.profile_id;
+    let resolved_model_role = resolved.model_role;
+    if resolved.profile_supplied_prompts {
+        let profile_id = resolved_profile_id
+            .ok_or_else(|| anyhow::anyhow!("profile self-test resolved without a profile id"))?;
+        let model_role = resolved_model_role
+            .ok_or_else(|| anyhow::anyhow!("profile self-test resolved without a model role"))?;
+        prompts = profile_prompt_inputs(profile_id, model_role)
+            .iter()
+            .map(|input| input.prompt.clone())
+            .collect();
+    }
+    if corpus.is_none() && prompts.len() < 2 {
+        anyhow::bail!(
+            "slm-warm-session requires at least two --prompt values or --corpus; use --self-test for the bounded profile prompts"
+        );
+    }
+    let profile_prompt_inputs = if resolved.profile_supplied_prompts {
+        let profile_id = resolved_profile_id
+            .ok_or_else(|| anyhow::anyhow!("profile self-test resolved without a profile id"))?;
+        let model_role = resolved_model_role
+            .ok_or_else(|| anyhow::anyhow!("profile self-test resolved without a model role"))?;
+        profile_prompt_inputs(profile_id, model_role)
+    } else {
+        Vec::new()
+    };
+    let prompt_inputs = if resolved.profile_supplied_prompts {
+        profile_prompt_inputs
+    } else {
+        warm_session_prompt_inputs(
+            &prompts,
+            corpus.as_ref(),
+            corpus_repeat_runs,
+            min_generated_tokens,
+            min_distinct_generated_tokens,
+        )?
+    };
+    if resolved.profile_id.is_none() {
+        resolved.max_new_tokens = corpus
+            .as_ref()
+            .and_then(|corpus| corpus.defaults.max_new_tokens)
+            .unwrap_or(resolved.max_new_tokens);
+        resolved.temperature = corpus
+            .as_ref()
+            .and_then(|corpus| corpus.defaults.temperature)
+            .unwrap_or(resolved.temperature);
+        resolved.top_k =
+            corpus.as_ref().and_then(|corpus| corpus.defaults.top_k).unwrap_or(resolved.top_k);
+        resolved.greedy =
+            corpus.as_ref().and_then(|corpus| corpus.defaults.greedy).unwrap_or(resolved.greedy);
+        resolved.deterministic = corpus
+            .as_ref()
+            .and_then(|corpus| corpus.defaults.deterministic)
+            .unwrap_or(resolved.deterministic);
+        resolved.prompt_template = corpus
+            .as_ref()
+            .and_then(|corpus| corpus.defaults.prompt_template.clone())
+            .unwrap_or_else(|| resolved.prompt_template.clone());
+        resolved.no_think = corpus
+            .as_ref()
+            .and_then(|corpus| corpus.defaults.qwen_no_think)
+            .unwrap_or(resolved.no_think);
+    }
+    let max_new_tokens = resolved.max_new_tokens;
+    let mut temperature = resolved.temperature;
+    let top_k = resolved.top_k;
+    let top_p = resolved.top_p;
+    let repetition_penalty = resolved.repetition_penalty;
+    let greedy = resolved.greedy;
+    let deterministic = resolved.deterministic;
+    let threads = resolved.threads;
+    let prompt_template = resolved.prompt_template.clone();
+    let no_think = resolved.no_think;
+    let fail_on_quality = resolved.fail_on_quality;
+    let require_determinism = resolved.require_determinism;
+    let allocation_audit = resolved.allocation_audit;
+    let template_type: bitnet_inference::TemplateType = prompt_template.parse().with_context(|| {
+        format!(
+            "Invalid prompt template '{}'. Supported: raw, instruct, llama3-chat, qwen, qwen2.5",
+            prompt_template
+        )
+    })?;
+    temperature = if greedy { 0.0 } else { temperature };
     let all_stop_sequences = simple_generation::prompt::merge_stop_sequences(&stop, template_type);
     let all_stop_ids = simple_generation::prompt::merge_stop_token_ids(
         &stop_id,
@@ -8870,20 +9185,6 @@ async fn run_slm_warm_session(
         },
     );
     let max_stop_len = all_stop_sequences.iter().map(|value| value.len()).max().unwrap_or(0);
-    let gguf_metadata = gguf_header_counts_for_receipt(&model_path, is_hf_directory);
-    let (n_kv, n_tensors) = gguf_metadata.unwrap_or((0, 0));
-    let model_sha256_start = std::time::Instant::now();
-    let model_sha256_rehash_skipped = output.model_sha256_override.is_some();
-    let model_sha256 = match output.model_sha256_override.as_ref() {
-        Some(sha256) => sha256.clone(),
-        None => compute_model_sha256(&model_path)?,
-    };
-    let model_sha256_ms = elapsed_ms(model_sha256_start);
-    let model_sha256_source = if model_sha256_rehash_skipped {
-        "verified_mac_model_cache"
-    } else {
-        "computed_from_model_file"
-    };
     if output.qwen_trace.enabled() {
         qwen_trace_reset_file()?;
         unsafe {
@@ -8910,7 +9211,10 @@ async fn run_slm_warm_session(
         }))?;
     }
     let model_repo = infer_model_repo(&model_path);
-    let model_architecture = infer_model_architecture(&model_path);
+    let model_architecture = profile_metadata
+        .as_ref()
+        .map(|metadata| metadata.architecture.clone())
+        .unwrap_or_else(|| infer_model_architecture(&model_path));
     let model_family = receipt_model_family(&model_architecture);
     let model_format_label = receipt_model_format(&model_path, &model_format, is_hf_directory);
     let model_file =
@@ -9795,6 +10099,13 @@ async fn run_slm_warm_session(
         &power_context,
         &thermal_context,
     );
+    let profile_receipt = slm_warm_session_profile_receipt(
+        &resolved,
+        profile_metadata.as_ref(),
+        resolved.profile_supplied_prompts,
+        prompt_inputs.len(),
+        thread_count,
+    );
     let aggregate = serde_json::json!({
         "schema_version": "1.0.0",
         "artifact_kind": slm_warm_session_artifact_kind(backend_identity.requested_backend.as_str()),
@@ -9858,6 +10169,7 @@ async fn run_slm_warm_session(
             "prompt_buffer_pre_sizing_source": "already_rendered_tokenized_warm_session_prompt_metadata",
             "prompt_buffer_pre_sizing": prompt_buffer_pre_sizing,
         },
+        "profile": profile_receipt,
         "corpus": slm_warm_session_corpus_receipt(corpus_path.as_deref(), corpus.as_ref(), corpus_repeat_runs),
         "generation": {
             "mode": if greedy { "greedy" } else { "sampling" },
@@ -10269,17 +10581,6 @@ struct WarmSessionDeterminismRecord {
     prompt: String,
     text: String,
     generated_ids: Vec<u32>,
-}
-
-#[derive(Clone, Debug)]
-#[cfg(feature = "full-cli")]
-struct WarmSessionPromptInput {
-    case_id: String,
-    prompt: String,
-    repeat_index: usize,
-    gate: Option<SlmWarmSessionGate>,
-    min_generated_tokens: usize,
-    min_distinct_generated_tokens: usize,
 }
 
 #[derive(Debug, Default)]
@@ -11098,20 +11399,6 @@ struct SlmWarmSessionCorpusCase {
     min_distinct_generated_tokens: Option<usize>,
     #[serde(default)]
     gate: Option<SlmWarmSessionGate>,
-}
-
-#[derive(Clone, Debug, serde::Deserialize)]
-#[cfg(feature = "full-cli")]
-struct SlmWarmSessionGate {
-    kind: String,
-    #[serde(default)]
-    expected: Option<String>,
-    #[serde(default)]
-    contains_any: Option<Vec<String>>,
-    #[serde(default)]
-    starts_with_any: Option<Vec<String>>,
-    #[serde(default)]
-    min_words: Option<usize>,
 }
 
 #[cfg(feature = "full-cli")]
@@ -14273,12 +14560,34 @@ fn lunar_lake_source_kernel_matches_route(source_kernel: &str, route_kernel: &st
             && route_kernel == "openvino-genai-llmpipeline-gpu")
 }
 
+/// Print the subcommands hidden from `--help`, read straight off the clap tree
+/// so the list cannot drift from what the binary actually accepts.
+fn print_hidden_diagnostics() {
+    use clap::CommandFactory;
+
+    let command = Cli::command();
+    let hidden: Vec<_> = command.get_subcommands().filter(|sub| sub.is_hide_set()).collect();
+
+    println!(
+        "Diagnostic subcommands hidden from `bitnet --help` ({}).\n\
+         They run exactly like visible commands; use `bitnet <command> --help` for details.\n",
+        hidden.len()
+    );
+    let width = hidden.iter().map(|sub| sub.get_name().len()).max().unwrap_or(0);
+    for sub in hidden {
+        let about = sub.get_about().map(|about| about.to_string()).unwrap_or_default();
+        println!("  {:width$}  {about}", sub.get_name());
+    }
+}
+
 fn default_log_level_for_command(command: Option<&Commands>) -> Option<&'static str> {
     if uses_report_only_cuda_benchmark_receipt(command) {
         return Some("warn");
     }
 
     match command {
+        // Bare `bitnet` only renders help; startup INFO lines would bury it.
+        None => Some("warn"),
         Some(Commands::Ask { .. }) => Some("warn"),
         #[cfg(feature = "full-cli")]
         Some(Commands::LunarLake(cmd)) if matches!(&cmd.action, LunarLakeAction::Ask { .. }) => {
@@ -14298,7 +14607,9 @@ fn default_log_level_for_command(command: Option<&Commands>) -> Option<&'static 
 }
 
 fn skips_startup_backend_selection(command: Option<&Commands>) -> bool {
-    uses_report_only_cuda_benchmark_receipt(command)
+    // Bare `bitnet` renders help and exits; selecting a backend for that is pure noise.
+    command.is_none()
+        || uses_report_only_cuda_benchmark_receipt(command)
         || uses_read_only_model_status(command)
         || uses_read_only_support_bundle(command)
 }
@@ -17589,6 +17900,67 @@ mod tests {
 
     #[test]
     #[cfg(feature = "full-cli")]
+    fn slm_warm_session_no_bias_kaby_profile_contract_records_profile_boundaries() -> Result<()> {
+        let profile_id = validate_profile_request(Some("kaby-qwen-q8"), "cpu")?
+            .ok_or_else(|| anyhow::anyhow!("profile should be present"))?;
+        let prompts = profile_prompt_inputs(profile_id, slm_profile::kaby::ModelRole::Qwen3Primary);
+        assert_eq!(prompts.len(), 4);
+        assert_eq!(prompts[0].case_id, "kaby_qwen3_water");
+        assert_eq!(prompts[0].repeat_index, 0);
+        assert_eq!(prompts[1].repeat_index, 1);
+        assert_eq!(prompts[2].case_id, "kaby_qwen3_capital_france");
+        let metadata = SlmProfileMetadata {
+            architecture: "qwen3".to_string(),
+            quant_format: "Q8_0".to_string(),
+            model_sha256: slm_profile::kaby::QWEN3_SHA256.to_string(),
+            tokenizer_source: "gguf".to_string(),
+            tokenizer_authority: "gguf_tokenizer".to_string(),
+            tokenizer_strict: true,
+            chat_template: Some("{{ messages }}".to_string()),
+            context_limit: 40_960,
+        };
+        let resolved = resolve_slm_profile(
+            Some(profile_id),
+            "cpu",
+            SlmProfileCliOverrides::default(),
+            Some(&metadata),
+            true,
+            false,
+            false,
+        )?;
+        let receipt =
+            slm_warm_session_profile_receipt(&resolved, Some(&metadata), true, prompts.len(), 4);
+
+        assert_eq!(receipt["tracking_item"], "SLM-CPU-247");
+        assert_eq!(receipt["profile_id"], "kaby-qwen-q8");
+        assert_eq!(receipt["profile_supplied_prompts"], true);
+        assert_eq!(receipt["model"]["role"], "primary_qwen3_q8_0");
+        assert_eq!(receipt["model"]["behavior_contract"]["prompt_template"], "qwen");
+        assert_eq!(receipt["model"]["behavior_contract"]["thinking_policy"], "no_think");
+        assert_eq!(receipt["model"]["primary_model"]["file"], "Qwen3-0.6B-Q8_0.gguf");
+        assert_eq!(
+            receipt["model"]["second_model_proof"]["file"],
+            "qwen2.5-0.5b-instruct-q8_0.gguf"
+        );
+        assert_eq!(receipt["applied_contract"]["runtime_api"], "cpu");
+        assert_eq!(receipt["applied_contract"]["selected_backend"], "cpu-rust");
+        assert_eq!(receipt["applied_contract"]["fallback_required"], false);
+        assert_eq!(receipt["applied_contract"]["recommended_threads"], 4);
+        assert_eq!(
+            receipt["no_bias_policy"]["only_proven_executable_role"],
+            "feed_forward.down_proj"
+        );
+        assert_eq!(receipt["no_bias_policy"]["candidate_execution_enabled_by_profile"], false);
+        assert_eq!(receipt["no_bias_policy"]["default_path_when_gate_absent"], "eager_f32_candle");
+        assert_eq!(receipt["claim_boundary"]["default_runtime_changed"], false);
+        assert_eq!(receipt["claim_boundary"]["candidate_execution_enabled"], false);
+        assert_eq!(receipt["claim_boundary"]["speedup_claim"], false);
+        assert_eq!(receipt["claim_boundary"]["bitnet_qk256_claim"], false);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "full-cli")]
     fn slm_warm_session_no_bias_apply_linear_gate_carries_ready_gate_identity() {
         let gate = bitnet_transformer::DenseLinearNoBiasApplyLinearBeforeAfterReceiptGate {
             tensor_name: "layers.0.feed_forward.down_proj.weight".to_string(),
@@ -18281,38 +18653,41 @@ mod tests {
 
     #[test]
     fn ask_default_receipt_path_selects_user_and_strict_profiles() {
-        let default = ask_default_receipt_path(false, false).unwrap();
         assert_eq!(
-            default,
-            std::path::PathBuf::from("target")
-                .join("bitnet")
-                .join("receipts")
-                .join("ask")
-                .join("ask-latest.json")
+            ask_default_receipt_path(false, false),
+            Some(
+                std::path::PathBuf::from("target")
+                    .join("bitnet")
+                    .join("receipts")
+                    .join("ask")
+                    .join("ask-latest.json")
+            )
         );
         assert!(
             ask_default_receipt_path(true, true).is_none(),
             "mutually exclusive strict modes are rejected before receipt resolution"
         );
 
-        let cuda = ask_default_receipt_path(true, false).unwrap();
         assert_eq!(
-            cuda,
-            std::path::PathBuf::from("target")
-                .join("bitnet")
-                .join("receipts")
-                .join("cuda-answer-readiness")
-                .join("strict-cuda-ask-latest.json")
+            ask_default_receipt_path(true, false),
+            Some(
+                std::path::PathBuf::from("target")
+                    .join("bitnet")
+                    .join("receipts")
+                    .join("cuda-answer-readiness")
+                    .join("strict-cuda-ask-latest.json")
+            )
         );
 
-        let cpu = ask_default_receipt_path(false, true).unwrap();
         assert_eq!(
-            cpu,
-            std::path::PathBuf::from("target")
-                .join("bitnet")
-                .join("receipts")
-                .join("cuda-answer-readiness")
-                .join("strict-cpu-ask-latest.json")
+            ask_default_receipt_path(false, true),
+            Some(
+                std::path::PathBuf::from("target")
+                    .join("bitnet")
+                    .join("receipts")
+                    .join("cuda-answer-readiness")
+                    .join("strict-cpu-ask-latest.json")
+            )
         );
     }
 
@@ -18441,7 +18816,63 @@ mod tests {
         };
 
         assert_eq!(default_log_level_for_command(Some(&command)), Some("warn"));
-        assert_eq!(default_log_level_for_command(None), None);
+    }
+
+    #[test]
+    fn hidden_diagnostics_stay_listable() {
+        // Building the clap tree overflows the default 2 MiB test-thread stack,
+        // for the same reason `main` uses an enlarged stack on Windows.
+        // assert! rather than unwrap/expect keeps this clear of no-panic debt.
+        let spawned = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(assert_hidden_diagnostics_stay_listable);
+        assert!(spawned.is_ok(), "spawn wide-stack test thread");
+        if let Ok(handle) = spawned {
+            assert!(handle.join().is_ok(), "hidden diagnostics assertions failed");
+        }
+    }
+
+    fn assert_hidden_diagnostics_stay_listable() {
+        use clap::CommandFactory;
+
+        let command = Cli::command();
+        let (hidden, visible): (Vec<_>, Vec<_>) =
+            command.get_subcommands().partition(|sub| sub.is_hide_set());
+
+        // The point of hiding is a readable primary list; the point of
+        // --list-diagnostics is that hiding never means unreachable.
+        assert!(!hidden.is_empty(), "expected diagnostics to be hidden from --help");
+
+        // Most diagnostics are themselves `full-cli`-gated, so the whole
+        // surface only exists in that build — which is the configuration whose
+        // help this change is about. Elsewhere the sets are the same size.
+        #[cfg(feature = "full-cli")]
+        assert!(
+            visible.len() < hidden.len(),
+            "visible list ({}) should be smaller than the hidden set ({})",
+            visible.len(),
+            hidden.len()
+        );
+        // `receipts` and `support` only exist under `full-cli`, so they are
+        // asserted separately from the always-compiled commands.
+        let mut required = vec!["run", "ask", "model"];
+        #[cfg(feature = "full-cli")]
+        required.extend(["receipts", "support"]);
+
+        for name in required {
+            assert!(
+                visible.iter().any(|sub| sub.get_name() == name),
+                "`{name}` must stay visible in --help"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_command_renders_help_without_startup_noise() {
+        // `bitnet` with no subcommand only prints help. Startup INFO lines and
+        // backend selection would bury it, so both are opted out of.
+        assert_eq!(default_log_level_for_command(None), Some("warn"));
+        assert!(skips_startup_backend_selection(None));
     }
 
     #[test]

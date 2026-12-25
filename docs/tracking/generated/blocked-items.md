@@ -3,7 +3,7 @@
 
 | Campaign | Item | Blocked by | State |
 |---|---|---|---|
-| apple-bitnet-artifact-sweep | ABAS-002 | ABAS-001 | proposed |
+| apple-bitnet-artifact-sweep | ABAS-002 | ABAS-001 | merged |
 | apple-bitnet-artifact-sweep | ABAS-003 | ABAS-001 | proposed |
 | apple-bitnet-artifact-sweep | ABAS-004 | ABAS-001, ABAS-002 | proposed |
 | apple-bitnet-artifact-sweep | ABAS-005 | ABAS-001 | proposed |
@@ -35,11 +35,12 @@
 | apple-m3-macbook-air | M3MBA-028 | M3MBA-027 | merged |
 | apple-m3-macbook-air | M3MBA-029 | M3MBA-028 | blocked |
 | apple-m3-macbook-air | M3MBA-030 | M3MBA-029 | ready |
-| apple-m3-macbook-air | M3MBA-031 | M3MBA-028 | in_progress |
-| apple-m3-macbook-air | M3MBA-032 | M3MBA-031 | ready |
-| apple-m3-macbook-air | M3MBA-033 | M3MBA-030, M3MBA-032 | ready |
-| apple-m3-macbook-air | M3MBA-034 | M3MBA-030, M3MBA-032 | ready |
-| apple-m3-macbook-air | M3MBA-035 | M3MBA-033 | ready |
+| apple-m3-macbook-air | M3MBA-031 | M3MBA-028 | merged |
+| apple-m3-macbook-air | M3MBA-033 | M3MBA-030, M3MBA-032 | merged |
+| apple-m3-macbook-air | M3MBA-034 | M3MBA-030, M3MBA-032 | blocked |
+| apple-m3-macbook-air | M3MBA-035 | M3MBA-033 | merged |
+| apple-m3-macbook-air | M3MBA-038 | M3MBA-035 | merged |
+| apple-m3-macbook-air | M3MBA-039 | M3MBA-038 | merged |
 | apple-m4 | M4-002 | M4-001 | merged |
 | apple-m4 | M4-003 | M4-002 | merged |
 | apple-m4 | M4-004 | M4-003 | merged |
@@ -175,8 +176,8 @@
 | apple-m4-post-excellence-hardening | M4-HARDEN-002 | M4-HARDEN-001 | merged |
 | apple-m4-post-excellence-hardening | M4-HARDEN-003 | M4-HARDEN-002 | merged |
 | apple-m4-post-excellence-hardening | M4-HARDEN-004 | M4-HARDEN-003 | merged |
-| apple-m4-post-excellence-hardening | M4-HARDEN-005 | M4-HARDEN-004 | pr_open |
-| apple-m4-post-excellence-hardening | M4-HARDEN-006 | M4-HARDEN-005 | proposed |
+| apple-m4-post-excellence-hardening | M4-HARDEN-005 | M4-HARDEN-004 | merged |
+| apple-m4-post-excellence-hardening | M4-HARDEN-006 | M4-HARDEN-005 | pr_open |
 | apple-m4-productization | M4-PROD-002 | M4-PROD-001 | merged |
 | apple-m4-productization | M4-PROD-003 | M4-PROD-002 | merged |
 | apple-m4-productization | M4-PROD-004 | M4-PROD-003 | merged |
@@ -255,7 +256,7 @@
 | cpu-proof | CPU-AVX2-HOTPATH-000 | CPU-ANSWER-007 | merged |
 | cpu-proof | CPU-AVX2-HOTPATH-001 | CPU-AVX2-HOTPATH-000 | merged |
 | cpu-qk256-performance | KBL8250U-004 | KBL8250U-003 | merged |
-| crate-collapse | LEAF-001 | INV-001 | proposed |
+| crate-collapse | LEAF-001 | INV-001 | merged |
 | falcon-e-family | FE-001 | FE-000 | proposed |
 | gpu-hal-disposition | GH-DISP-003 | GH-DISP-001, GH-DISP-002 | ready |
 | intel-258v-platform | ARC140V-002 | LNL258V-RUN-001 | merged |
@@ -575,6 +576,7 @@
 | intel-a770 | A770-018 | A770-017 | merged |
 | intel-a770 | A770-019 | A770-018 | merged |
 | intel-a770 | A770-020 | A770-019 | merged |
+| intel-a770 | A770-161 | A770-160 | in_progress |
 | intel-a770 | A770-034 | A770-033 | merged |
 | intel-a770 | A770-035 | A770-034 | merged |
 | intel-a770 | A770-036 | A770-035 | merged |
@@ -714,7 +716,7 @@
 | intel-a770 | A770-157 | A770-156 | merged |
 | intel-a770 | A770-158 | A770-157 | merged |
 | intel-a770 | A770-159 | A770-158 | merged |
-| intel-a770 | A770-160 | A770-159 | ready |
+| intel-a770 | A770-160 | A770-159 | merged |
 | intel-npu | NPU-003 | NPU-002 | merged |
 | intel-npu | NPU-004 | NPU-003 | merged |
 | intel-npu | NPU-005 | NPU-004 | merged |
@@ -1139,6 +1141,7 @@
 | slm-cpu | SLM-CPU-165 | SLM-CPU-164 | merged |
 | tracker-infra | TRACKER-002 | TRACKER-001 | merged |
 | tracker-infra | TRACKER-003 | TRACKER-002 | merged |
+| tracker-infra | TRACKER-004 | TRACKER-003 | pr_open |
 | wasm-inference | WASM-002 | WASM-001 | ready |
 | wasm-inference | WASM-003 | WASM-002 | ready |
 | wasm-inference | WASM-004 | WASM-003 | ready |

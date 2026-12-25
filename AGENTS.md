@@ -72,24 +72,26 @@ hotfix, and explicit promotion work.
 BitNet-rs uses a linked source-of-truth stack:
 
 ```text
-Roadmap → Proposal → Spec → ADR → Plan → Active goal → PR → Proof
+Roadmap → Proposal → Spec → ADR → Plan → Campaign work item → PR → Proof
 ```
 
 Before changing files, Codex agents must read:
 
 1. `docs/reference/SPEC_SYSTEM.md`;
-2. `.bitnet-rs/goals/active.toml` when present, otherwise the campaign
-   `active.toml` explicitly named by the task;
+2. the campaign `active.toml` named by the task or lane ownership; optional
+   `.bitnet-rs/goals/active.toml` routing hints may help only when scope is absent;
 3. the linked implementation plan;
 4. the linked spec for the selected work item;
 5. linked ADRs for durable constraints.
 
-Work on exactly one ready work item per PR. Proposal PRs explain why, spec PRs
+Campaign manifests are independent execution authorities and may advance in
+parallel. Work on exactly one ready work item per PR/branch, not one item across
+the repository. Proposal PRs explain why, spec PRs
 define behavior, ADR PRs record durable decisions, plan PRs define sequencing,
-active-goal PRs define current execution state, and runtime PRs must link to
+campaign work-item PRs define current execution state, and runtime PRs must link to
 the spec and plan item they implement.
 
-Run the proof commands listed by the selected plan or active goal, plus
+Run the proof commands listed by the selected plan or campaign work item, plus
 `git diff --check`. If a proof command cannot run, record the unavailable
 command, why it cannot run, substitute evidence if any, and whether that blocks
 merge. Do not hand-edit generated status; run the named generator or checker.
@@ -191,6 +193,31 @@ repair, PR branch refresh, merge, or tracker closeout to manual intervention is
 superseded by the campaign work item policy above.
 
 ## CI Efficiency Hard Compatibility Invariants (EffortlessMetrics)
+
+For workflow, composite-action, Dependabot, or jactionlint configuration edits,
+run from the repo root:
+
+```bash
+uvx --from jactionlint==2.5.0 jactionlint --config-file .github/jactionlint.yaml --profile correctness --no-online --shellcheck= --pyflakes=
+```
+
+A user-level `uv tool install jactionlint==2.5.0` also exposes `jactionlint`
+directly with these arguments. `Lint Workflows / check-yaml` runs the pinned
+binary before its existing Rust duplicate-key and runner-capacity checks; its
+event types, runner, check name, timeout, and cancellation policy remain intact.
+Optional ShellCheck/Pyflakes
+integration is explicitly excluded from this initial semantic gate, not silently
+inferred from which tools a runner has. Preserve separate script lint. Plain
+YAML parsing is not equivalent proof; report actual invocation failures instead
+of skipping because `actionlint` is absent. Do not use `jactionlint run`.
+The repository-owned `.github/jactionlint.yaml` replaces user-global config,
+selects correctness/offline validation, and adds no suppressions.
+CI and local commands select it explicitly, so a missing file fails closed.
+The `github-script-syntax` check requires Node.js 20+ on `PATH`; report that
+coverage as skipped when unavailable. This gate does not install Node.js.
+Intentional disabled-job exceptions are line-scoped and recorded in
+`policy/workflow-lint-exceptions.toml`; do not enable hardware or missing-data
+lanes to satisfy the linter.
 
 When a task asks Codex to "make CI cheaper" or "improve CI efficiency", these
 invariants are mandatory compatibility constraints, not optional heuristics.

@@ -484,6 +484,8 @@ fn slm_warm_session_help_documents_warm_receipts() {
         .assert()
         .success()
         .stdout(predicate::str::contains("one model/tokenizer load"))
+        .stdout(predicate::str::contains("--profile <PROFILE>"))
+        .stdout(predicate::str::contains("kaby-qwen-q8"))
         .stdout(predicate::str::contains("--corpus"))
         .stdout(predicate::str::contains("--prompt"))
         .stdout(predicate::str::contains("--fail-on-quality"))
@@ -494,6 +496,25 @@ fn slm_warm_session_help_documents_warm_receipts() {
         .stdout(predicate::str::contains("--quiet"))
         .stdout(predicate::str::contains("--json-out"))
         .stdout(predicate::str::contains("qwen2.5"));
+}
+
+#[test]
+fn slm_warm_session_no_bias_kaby_profile_rejects_unknown_profile_before_loading_model() {
+    bitnet()
+        .args([
+            "--device",
+            "cpu",
+            "slm-warm-session",
+            "--model",
+            "models/slm/Qwen3-0.6B-Q8_0.gguf",
+            "--profile",
+            "unknown",
+            "--json-out",
+            "target/test-warm-session-kaby-profile.json",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unsupported slm-warm-session --profile unknown"));
 }
 
 #[test]
@@ -617,6 +638,8 @@ fn mac_help_documents_operator_wrappers() {
         .args(["mac", "--help"])
         .assert()
         .success()
+        .stdout(predicate::str::contains("m3-resident-run"))
+        .stdout(predicate::str::contains("m3-resident-scorecard"))
         .stdout(predicate::str::contains("models"))
         .stdout(predicate::str::contains("status"))
         .stdout(predicate::str::contains("workload"))
@@ -632,6 +655,25 @@ fn mac_help_documents_operator_wrappers() {
         .stdout(predicate::str::contains("eval"))
         .stdout(predicate::str::contains("bitnet-proof"))
         .stdout(predicate::str::contains("receipts-check"));
+}
+
+#[cfg(feature = "full-cli")]
+#[test]
+fn apple_m3_resident_run_rejects_another_device_before_inference()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("unused");
+    bitnet()
+        .args(["mac", "m3-resident-run", "--device", "apple-m4-cpu-neon", "--json", "--output-dir"])
+        .arg(&out)
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(
+            "m3-resident-run requires --device apple-m3-air-cpu-neon",
+        ));
+    assert!(!out.exists());
+    Ok(())
 }
 
 #[test]
@@ -1487,6 +1529,17 @@ fn mac_regression_dashboard_writes_model_free_artifacts() -> Result<(), Box<dyn 
     assert_eq!(receipt_json["claim_boundary"]["dashboard_only"], true);
     assert_eq!(receipt_json["claim_boundary"]["no_live_model_run"], true);
     assert_eq!(receipt_json["claim_boundary"]["dense_slm_and_bitnet_evidence_separated"], true);
+    assert!(
+        receipt_json["dashboard_contract"]["operator_classes"]
+            .as_array()
+            .is_some_and(|classes| classes.iter().any(|class| class == "diagnostic"))
+    );
+    assert!(receipt_json["dashboard_contract"]["threshold_policy"].as_str().is_some_and(
+        |policy| {
+            policy.contains("timing and memory drift are advisory")
+                && policy.contains("identity, timeout, fallback")
+        }
+    ));
     let families =
         receipt_json["families"].as_array().ok_or_else(|| std::io::Error::other("families"))?;
     assert!(families.iter().any(|family| {
@@ -1509,6 +1562,44 @@ fn mac_regression_dashboard_writes_model_free_artifacts() -> Result<(), Box<dyn 
             && family["evidence_family"] == "bitnet"
             && family["group_count"].as_u64().is_some_and(|count| count >= 1)
             && family["claim_boundary"]["dense_slm_evidence"] == false
+    }));
+    assert!(families.iter().any(|family| {
+        family["id"] == "bitnet_benchmark_variance"
+            && family["report_count"] == 1
+            && family["groups"].as_array().is_some_and(|groups| {
+                groups.iter().all(|group| {
+                    group["operator_class"] == "batch"
+                        && group["operator_class_reason"]
+                            .as_str()
+                            .is_some_and(|reason| reason.contains("trend history is incomplete"))
+                        && group["latest_metrics"]["variance"]["repeat"]["completed"] == 2
+                        && group["latest_metrics"]["variance"]["metrics"]["speed"].is_object()
+                        && !group["latest_report"]
+                            .as_str()
+                            .is_some_and(|path| path.contains("summary-runs"))
+                })
+            })
+    }));
+    assert!(families.iter().any(|family| {
+        family["id"] == "dense_slm_benchmark_variance"
+            && family["groups"].as_array().is_some_and(|groups| {
+                groups.iter().any(|group| {
+                    group["operator_class"] == "diagnostic"
+                        && group["operator_class_reason"]
+                            .as_str()
+                            .is_some_and(|reason| reason.contains("timeout or identity blockers"))
+                        && group["latest_metrics"]["variance"]["repeat"]["completed"]
+                            .as_u64()
+                            .is_some()
+                        && group["latest_metrics"]["variance"]["variance_band"]["thresholds"]["timing_advisory_percent"]
+                            == 15.0
+                        && group["latest_metrics"]["variance"]["outlier_handling"]["method"]
+                            == "retain_all_raw_samples"
+                        && group["latest_metrics"]["variance"]["metrics"]["speed"]["ttft_ms_p50"]["stddev"]
+                            .is_number()
+                        && group["latest_metrics"]["variance"]["metrics"]["speed"].is_object()
+                })
+            })
     }));
     let markdown_body = std::fs::read_to_string(&markdown)?;
     assert!(markdown_body.contains("Apple M4 Inference Regression Dashboard"));
@@ -7380,7 +7471,7 @@ fn slm_warm_session_requires_multiple_prompts_before_loading_model() {
     bitnet()
         .args([
             "--device",
-            "apple-m4-cpu-neon",
+            "cpu",
             "slm-warm-session",
             "--model",
             "missing.gguf",
@@ -7415,6 +7506,48 @@ fn slm_warm_session_requires_supported_cpu_receipt_label_before_loading_model() 
         .assert()
         .failure()
         .stderr(predicate::str::contains("cpu, apple-m4-cpu-neon, or apple-m3-air-cpu-neon"));
+}
+
+#[test]
+fn slm_warm_session_no_bias_kaby_profile_rejects_non_cpu_before_loading_model() {
+    bitnet()
+        .args([
+            "--device",
+            "apple-m4-cpu-neon",
+            "slm-warm-session",
+            "--model",
+            "models/slm/Qwen3-0.6B-Q8_0.gguf",
+            "--profile",
+            "kaby-qwen-q8",
+            "--json-out",
+            "target/test-warm-session-kaby-profile.json",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "slm-warm-session --profile kaby-qwen-q8 requires CPU routing",
+        ));
+}
+
+#[test]
+fn slm_warm_session_no_bias_kaby_profile_supplies_prompts_before_loading_model() {
+    bitnet()
+        .args([
+            "--device",
+            "cpu",
+            "slm-warm-session",
+            "--model",
+            "models/slm/Qwen3-0.6B-Q8_0.gguf",
+            "--profile",
+            "kaby-qwen-q8",
+            "--json-out",
+            "target/test-warm-session-kaby-profile.json",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Failed to load real model").and(
+            predicate::str::contains("requires at least two --prompt values or --corpus").not(),
+        ));
 }
 
 #[test]
@@ -7536,7 +7669,7 @@ fn slm_warm_session_accepts_corpus_without_prompt_before_loading_model() {
     bitnet()
         .args([
             "--device",
-            "apple-m4-cpu-neon",
+            "cpu",
             "slm-warm-session",
             "--model",
             "missing.gguf",
@@ -9398,6 +9531,40 @@ fn output_head_logits_audit_help_lists_boundary_inputs() {
         .stdout(predicate::str::contains("--json-out"));
 }
 
+#[cfg(feature = "full-cli")]
+#[test]
+fn answer_corpus_apple_m3_resident_dry_run_records_no_inference()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("dry-run.json");
+    bitnet()
+        .args([
+            "answer-corpus",
+            "--dry-run",
+            "--resident-session",
+            "--device",
+            "apple-m3-air-cpu-neon",
+            "--model",
+            "missing.gguf",
+            "--corpus",
+        ])
+        .arg(workspace_path("ci/quality/bitnet-answer-corpus.yaml"))
+        .arg("--json-out")
+        .arg(&out)
+        .assert()
+        .success();
+
+    let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(out)?)?;
+    assert_eq!(receipt["artifact_kind"], "bitnet_apple_m3_air_local_answer_corpus");
+    assert_eq!(receipt["schema_version"], "1.0.0");
+    assert_eq!(receipt["backend"]["selected_backend"], "apple-m3-air-cpu-neon");
+    assert!(receipt["resident_session"].is_null());
+    assert_eq!(receipt["quality_summary"]["not_run"], 5);
+    assert_eq!(receipt["quality_summary"]["passed"], 0);
+    assert_eq!(receipt["claim_boundary"]["backend_quality_gate_passed"], false);
+    Ok(())
+}
+
 /// `answer-corpus` can target the Apple M4 CPU/NEON local-answer lane.
 #[cfg(feature = "full-cli")]
 #[test]
@@ -9521,52 +9688,41 @@ fn answer_corpus_dry_run_accepts_rtx5070ti_cuda_lane() {
     assert_eq!(receipt["quality_summary"]["not_run"], 5);
 }
 
-/// `answer-corpus` must not treat Apple Metal as the local-answer path.
 #[cfg(feature = "full-cli")]
-#[test]
-fn answer_corpus_rejects_apple_m4_metal_lane() {
-    let corpus = workspace_path("ci/quality/apple-m4-local-answer-corpus.yaml");
-
+fn assert_answer_corpus_device_rejected(device: &str) {
     bitnet()
         .args([
             "answer-corpus",
             "--dry-run",
             "--device",
-            "apple-m4-metal",
+            device,
             "--model",
             "missing.gguf",
             "--corpus",
-            corpus.to_str().unwrap(),
         ])
+        .arg(workspace_path("ci/quality/apple-m4-local-answer-corpus.yaml"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains(
-            "only accepts --device cpu, --device apple-m4-cpu-neon, --device cuda",
-        ));
+        .stderr(predicate::str::contains("answer-corpus only accepts"))
+        .stderr(predicate::str::contains("--device cpu"))
+        .stderr(predicate::str::contains("--device apple-m4-cpu-neon"))
+        .stderr(predicate::str::contains("--device apple-m3-air-cpu-neon"))
+        .stderr(predicate::str::contains("--device cuda"))
+        .stderr(predicate::str::contains(format!("got {device}")));
+}
+
+/// `answer-corpus` must not treat Apple Metal as the local-answer path.
+#[cfg(feature = "full-cli")]
+#[test]
+fn answer_corpus_rejects_apple_m4_metal_lane() {
+    assert_answer_corpus_device_rejected("apple-m4-metal");
 }
 
 /// `answer-corpus` must not treat Apple MPSGraph as the local-answer path.
 #[cfg(feature = "full-cli")]
 #[test]
 fn answer_corpus_rejects_apple_m4_mpsgraph_lane() {
-    let corpus = workspace_path("ci/quality/apple-m4-local-answer-corpus.yaml");
-
-    bitnet()
-        .args([
-            "answer-corpus",
-            "--dry-run",
-            "--device",
-            "apple-m4-mpsgraph",
-            "--model",
-            "missing.gguf",
-            "--corpus",
-            corpus.to_str().unwrap(),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "only accepts --device cpu, --device apple-m4-cpu-neon, --device cuda",
-        ));
+    assert_answer_corpus_device_rejected("apple-m4-mpsgraph");
 }
 
 /// `ask --help` exposes the user-answer surface.

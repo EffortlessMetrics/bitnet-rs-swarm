@@ -38,6 +38,7 @@ The first Apple Silicon product target is the M4 Mac Mini local appliance:
 | Operator-facing narrative | [`docs/slm/apple-m4-inference-excellence.md`](../slm/apple-m4-inference-excellence.md) | Human-readable current M4 evidence narrative. |
 | Historical proof campaigns | Existing `docs/tracking/campaigns/apple-m4-*` folders | Keep as historical evidence; do not delete or rewrite as current truth. |
 | MacBook auxiliary lane | Apple Silicon MacBook campaign/docs and [`BITNET-SPEC-APPLE-MACBOOK-AUXILIARY-LANE.md`](../specs/BITNET-SPEC-APPLE-MACBOOK-AUXILIARY-LANE.md) | Separate machine and proof family; never substitutes for M4 Mac Mini proof. |
+| M3 Air BitNet local run | [Resident corpus and scorecard](../reports/apple-silicon-macbook-m3-air-bitnet-resident-scorecard.md) | Run `bitnet mac m3-resident-run` on the M3 Air or review an existing receipt offline. |
 | Machine artifacts | `ci/hardware/apple-m4-mac-mini/**` and future MacBook paths | Receipt inputs/outputs, not broad claims by themselves. |
 | General Apple Metal/MPS/NEON policy | New Apple Silicon specs linked above | Contractual rails for future work. |
 
