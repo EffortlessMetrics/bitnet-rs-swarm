@@ -1,0 +1,15 @@
+timestamp = "2026-07-13T08:54:02Z"
+campaign = "apple-m4-post-excellence-hardening"
+item = "M4-HARDEN-006"
+event = "merged"
+from = "pr_open"
+to = "merged"
+pr = 1739
+head_sha = "8ca7ceec895d9b5a65f5e017d8c5e5d889fb705c"
+merge_sha = "89db8194ae2dd81769c7a2bfd16a57315518b584"
+branch = "codex/apple-m4/M4-HARDEN-006-benchmark-operator-envelope"
+actor = "codex"
+notes = [
+  "Reconciled EffortlessMetrics/bitnet-rs-swarm#1739 against the final PR head and reachable main commit for #1788.",
+  "The original opening event preserves the earlier head. This closeout changes no runtime or support claim.",
+]

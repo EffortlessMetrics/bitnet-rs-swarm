@@ -1,0 +1,15 @@
+timestamp = "2026-06-22T08:44:42Z"
+campaign = "gpu-hal-disposition"
+item = "GH-DISP-001"
+event = "merged"
+from = "pr_open"
+to = "merged"
+pr = 1648
+head_sha = "7082a54d04ac69da37dac8c874e811cc52356483"
+merge_sha = "75e65b4a9ce02d819004a487d7e9c11003668552"
+branch = "codex/gpu-hal/GH-DISP-001-contract-rails"
+actor = "codex"
+notes = [
+  "Reconciled EffortlessMetrics/bitnet-rs-swarm#1648 against the final PR head and reachable main commit for #1788.",
+  "The original opening event preserves the earlier head. This closeout changes no runtime or support claim.",
+]

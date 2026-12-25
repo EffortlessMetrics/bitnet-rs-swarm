@@ -130,9 +130,11 @@ must_not_claim = [
 
 [[work_item]]
 id = "TRACKER-004"
-status = "pr_open"
+status = "merged"
 branch = "codex/tracker-infra/TRACKER-004-concurrent-lane-routing"
 pr = 1742
+head_sha = "a22e17a1418240f9881bd59c74d3e4d1aab09de5"
+merge_sha = "c3a0eadf8136ae71049ef84373c8b8c4f0e5fa14"
 stackable = false
 review_mode = "codex_premerge"
 merge_policy = "automerge_when_green"
