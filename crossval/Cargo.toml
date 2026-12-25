@@ -10,9 +10,9 @@ publish = false
 [features]
 default = []
 # llama-ffi: llama.cpp cross-validation (no bitnet-sys dependency)
-llama-ffi = ["dep:cc"]
+llama-ffi = ["dep:cc", "bitnet-tokenizers/spm"]
 # bitnet-ffi: bitnet.cpp cross-validation (requires bitnet-sys)
-bitnet-ffi = ["dep:cc", "dep:bitnet-sys", "bitnet-inference/ffi"]
+bitnet-ffi = ["dep:cc", "dep:bitnet-sys", "bitnet-inference/ffi", "bitnet-tokenizers/spm"]
 # crossval: full cross-validation with both backends
 crossval = ["dep:bindgen", "dep:cc", "dep:bitnet-sys", "bitnet-inference/ffi", "bitnet-ffi"]
 # ffi: legacy alias for bitnet-ffi (backward compatibility)
@@ -42,7 +42,9 @@ bitnet-sys = { path = "../crates/bitnet-sys", version = "0.2.1-dev", optional = 
 bitnet-inference = { path = "../crates/bitnet-inference", version = "0.2.1-dev" }
 bitnet-models = { path = "../crates/bitnet-models", version = "0.2.1-dev" }
 bitnet-common = { path = "../crates/bitnet-common", version = "0.2.1-dev" }
-bitnet-tokenizers = { path = "../crates/bitnet-tokenizers", version = "0.2.1-dev", features = ["spm"] }
+# Plain xtask inference uses the crossval receipt types and the Tokenizer trait.
+# Keep native SentencePiece on the parity backends and their tests.
+bitnet-tokenizers = { path = "../crates/bitnet-tokenizers", version = "0.2.1-dev", default-features = false }
 bitnet-ggml-ffi = { path = "../crates/bitnet-ggml-ffi", version = "0.2.1-dev" }
 scopeguard = "1.2.0"
 dirs = "6.0.0"
@@ -56,7 +58,7 @@ console = "0.16.1"  # For colored error messages in token parity
 criterion = { version = "0.7.0", features = ["html_reports"] }
 tempfile = "3.23.0"
 rand = "0.10.1"
-bitnet-tokenizers = { path = "../crates/bitnet-tokenizers", version = "0.2.1-dev" }
+bitnet-tokenizers = { path = "../crates/bitnet-tokenizers", version = "0.2.1-dev", features = ["spm"] }
 half = "2.7.1"
 serial_test = "3.2.0"
 
