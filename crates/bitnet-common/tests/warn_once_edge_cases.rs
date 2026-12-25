@@ -109,7 +109,9 @@ fn warn_once_fn_concurrent_same_key() {
     }
 
     for h in handles {
-        h.join().unwrap();
+        if let Err(payload) = h.join() {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
 
@@ -130,7 +132,9 @@ fn warn_once_fn_concurrent_different_keys() {
     }
 
     for h in handles {
-        h.join().unwrap();
+        if let Err(payload) = h.join() {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
 
@@ -151,6 +155,8 @@ fn warn_once_macro_concurrent() {
     }
 
     for h in handles {
-        h.join().unwrap();
+        if let Err(payload) = h.join() {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
