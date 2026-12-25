@@ -169,7 +169,9 @@ fn concurrent_same_key_100_threads() {
         .collect();
 
     for h in handles {
-        h.join().unwrap();
+        if let Err(payload) = h.join() {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
 
@@ -189,7 +191,9 @@ fn concurrent_distinct_keys_per_thread() {
         .collect();
 
     for h in handles {
-        h.join().unwrap();
+        if let Err(payload) = h.join() {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
 
@@ -210,7 +214,9 @@ fn concurrent_mixed_same_and_distinct_keys() {
         .collect();
 
     for h in handles {
-        h.join().unwrap();
+        if let Err(payload) = h.join() {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
 
