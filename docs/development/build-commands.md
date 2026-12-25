@@ -164,6 +164,12 @@ cargo run --no-default-features -p xtask -- check-features
 ```
 
 ### Model Verification
+
+Run `bash scripts/ci/check-xtask-spm.sh` to check the resolved dependency graph.
+Plain verification and JSON-tokenizer inference omit native SentencePiece.
+Use `spm` for a SentencePiece `.model` file. Native cross-validation backends
+keep SentencePiece support.
+
 ```bash
 # Verify model configuration and tokenizer compatibility
 cargo run --no-default-features -p xtask -- verify --model models/bitnet/model.gguf
